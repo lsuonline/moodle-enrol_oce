@@ -55,6 +55,18 @@ class sync {
     /** @var string The name of the enrollments table. */
     private const T_ENROLLMENTS = 'enrol_oce_enrollments';
 
+    /** @var int The largest number of days accepted in a due date rule, which is about 100 years. */
+    private const MAX_DAYS = 36500;
+
+    /** @var int The length of the learner id columns. */
+    private const LEARNERID_LENGTH = 64;
+
+    /** @var int The length of the universal id, LSU id and student number columns. */
+    private const ID_LENGTH = 100;
+
+    /** @var int The longest first or last name, which is the length of Moodle's user name columns. */
+    private const NAME_LENGTH = 100;
+
     /** @var \stdClass The plugin configuration. */
     private \stdClass $config;
 
@@ -146,7 +158,7 @@ class sync {
                     $bycourse[$courseid][$rec->sectionid] = $rec;
                 }
             } catch (\Throwable $e) {
-                $id = $section->id ?? '?';
+                $id = clean::text($section->id ?? '?', 80);
                 $this->report->error("Section $id: " . $e->getMessage());
             }
         }
@@ -210,30 +222,31 @@ class sync {
     private function upsert_section(\stdClass $s): \stdClass {
         global $DB;
 
-        if (!isset($s->id) || !is_numeric($s->id)) {
-            throw new \moodle_exception('apibadresponse', 'enrol_oce', '', 'section without id');
+        $sectionid = clean::positive_int($s->id ?? null);
+        if ($sectionid === null) {
+            throw new \moodle_exception('apibadresponse', 'enrol_oce', '', 'section without a valid id');
         }
 
-        // Read the due date rule, which every field below treats as empty when it is missing.
-        $rule = isset($s->due_date_rule) ? (object) $s->due_date_rule : new \stdClass();
+        // Read the due date rule, which every field below treats as empty when it is missing or not an object.
+        $rule = (isset($s->due_date_rule) && is_object($s->due_date_rule)) ? $s->due_date_rule : new \stdClass();
 
         $data = (object) [
-            'sectionid' => (int) $s->id,
-            'course_code' => self::str($s->course_code ?? '', 100),
-            'code' => self::str($s->code ?? '', 100),
-            'section_number' => self::str($s->section_number ?? '', 100),
-            'title' => self::str($s->title ?? '', 255),
-            'status' => self::str($s->status ?? '', 50),
-            'start_date' => self::date_or_null($s->start_date ?? null),
-            'end_date' => self::date_or_null($s->end_date ?? null),
-            'grading_scheme' => self::str($s->grading_scheme ?? '', 50),
-            'due_rule_type' => self::str_or_null($rule->rule_type ?? null, 50),
-            'due_days_after_enroll' => self::int_or_null($rule->days_after_enroll ?? null),
-            'due_days_per_concurrent' => self::int_or_null($rule->days_per_concurrent_enroll ?? null),
-            'due_grace_period_days' => self::int_or_null($rule->grace_period_days ?? null),
-            'due_fixed_date' => self::datetime_to_ts($rule->fixed_due_date ?? null),
-            'due_rule_updated_at' => self::datetime_to_ts($rule->updated_at ?? null),
-            'api_updated_at' => self::datetime_to_ts($s->updated_at ?? null),
+            'sectionid' => $sectionid,
+            'course_code' => clean::text($s->course_code ?? '', 100),
+            'code' => clean::text($s->code ?? '', 100),
+            'section_number' => clean::text($s->section_number ?? '', 100),
+            'title' => clean::text($s->title ?? '', 255),
+            'status' => clean::text($s->status ?? '', 50),
+            'start_date' => clean::date($s->start_date ?? null),
+            'end_date' => clean::date($s->end_date ?? null),
+            'grading_scheme' => clean::text($s->grading_scheme ?? '', 50),
+            'due_rule_type' => clean::text_or_null($rule->rule_type ?? null, 50),
+            'due_days_after_enroll' => clean::int_in_range($rule->days_after_enroll ?? null, 0, self::MAX_DAYS),
+            'due_days_per_concurrent' => clean::int_in_range($rule->days_per_concurrent_enroll ?? null, 0, self::MAX_DAYS),
+            'due_grace_period_days' => clean::int_in_range($rule->grace_period_days ?? null, 0, self::MAX_DAYS),
+            'due_fixed_date' => clean::datetime($rule->fixed_due_date ?? null),
+            'due_rule_updated_at' => clean::datetime($rule->updated_at ?? null),
+            'api_updated_at' => clean::datetime($s->updated_at ?? null),
             'timemodified' => time(),
         ];
 
@@ -257,11 +270,15 @@ class sync {
     /**
      * Replaces the placeholders in a naming template with values from a section record.
      *
+     * The result is cleaned like any API value and cut to the given length, so it fits the Moodle field
+     * it is used for.
+     *
      * @param string $template The template, such as "{course_code}-{section_number}".
      * @param \stdClass $rec The section record.
-     * @return string The rendered and trimmed text.
+     * @param int $len The maximum length of the result.
+     * @return string The rendered and cleaned text.
      */
-    public static function render(string $template, \stdClass $rec): string {
+    public static function render(string $template, \stdClass $rec, int $len = 255): string {
         $vars = [
             '{id}' => (string) $rec->sectionid,
             '{course_code}' => (string) $rec->course_code,
@@ -274,7 +291,7 @@ class sync {
             '{grading_scheme}' => (string) $rec->grading_scheme,
         ];
 
-        return trim(strtr($template, $vars));
+        return clean::text(strtr($template, $vars), $len);
     }
 
     /**
@@ -295,9 +312,10 @@ class sync {
             return (int) $rec->courseid;
         }
 
-        $idnumber = self::render((string) ($this->config->idnumbertemplate ?? 'oce-{id}'), $rec);
-        $shortname = self::render((string) ($this->config->shortnametemplate ?? '{course_code}-{section_number}'), $rec);
-        $fullname = self::render((string) ($this->config->fullnametemplate ?? '{title}'), $rec);
+        // Course ID numbers hold 100 characters, short names 255 and full names 254.
+        $idnumber = self::render((string) ($this->config->idnumbertemplate ?? 'oce-{id}'), $rec, 100);
+        $shortname = self::render((string) ($this->config->shortnametemplate ?? '{course_code}-{section_number}'), $rec, 255);
+        $fullname = self::render((string) ($this->config->fullnametemplate ?? '{title}'), $rec, 254);
 
         $course = false;
         if ($idnumber !== '') {
@@ -371,7 +389,7 @@ class sync {
         }
 
         $idnumber = 'oce-section-' . $rec->sectionid;
-        $name = self::render((string) ($this->config->grouptemplate ?? '{course_code}-{section_number}'), $rec);
+        $name = self::render((string) ($this->config->grouptemplate ?? '{course_code}-{section_number}'), $rec, 254);
         $name = $name !== '' ? $name : $idnumber;
 
         $groupid = $DB->get_field('groups', 'id', ['courseid' => $rec->courseid, 'idnumber' => $idnumber]);
@@ -464,16 +482,21 @@ class sync {
         $now = time();
 
         foreach ($roster as $entry) {
-            $learnerid = trim((string) ($entry->id ?? ''));
+            $learnerid = clean::id($entry->id ?? null, self::LEARNERID_LENGTH);
+            if ($learnerid === null) {
+                $this->report->error("Section $sectionid: roster entry with an invalid learner id '"
+                    . clean::text($entry->id ?? '', 80) . "'; skipped.");
+                continue;
+            }
             if ($learnerid === '') {
                 $this->report->error("Section $sectionid: roster entry without a learner id.");
                 continue;
             }
             $seen[$learnerid] = true;
 
-            $status = \core_text::strtolower(trim((string) ($entry->status ?? '')));
-            $start = self::date_or_null($entry->enrollment_start_date ?? null);
-            $end = self::date_or_null($entry->enrollment_end_date ?? null);
+            $status = \core_text::strtolower(clean::text($entry->status ?? '', 30));
+            $start = clean::date($entry->enrollment_start_date ?? null);
+            $end = clean::date($entry->enrollment_end_date ?? null);
             $timestart = $start ? self::date_to_ts($start, false) : 0;
             $timeend = $end ? self::date_to_ts($end, true) : 0;
 
@@ -490,7 +513,7 @@ class sync {
                 'learnerid' => $learnerid,
                 'timecreated' => $now,
             ];
-            $row->status = self::str($status, 30);
+            $row->status = $status;
             $row->enrollment_start_date = $start;
             $row->enrollment_end_date = $end;
             $row->userid = $userid;
@@ -825,16 +848,32 @@ class sync {
             }
         }
 
+        // Clean the fetched values, and ignore them entirely when an identifier is not valid.
+        $values = null;
+        if ($fresh) {
+            $values = self::learner_values($fresh);
+            if (is_string($values)) {
+                $this->report->error("Learner $learnerid: the learner endpoint returned $values; "
+                    . ($rec ? 'using stored details.' : "skipped (section $sectionid)."));
+                if (!$rec) {
+                    return $this->usercache[$learnerid] = 0;
+                }
+                $values = null;
+            }
+        }
+
         // Store and match a new learner, who has no earlier values to compare against.
         if (!$rec) {
-            $rec = $this->insert_learner($learnerid, $fresh);
+            $rec = $this->insert_learner($learnerid, $values);
             return $this->usercache[$learnerid] = $this->match_or_create($rec, null, $sectionid);
         }
 
         // Keep the values from the last run for a known learner, then apply the fresh values.
         $old = clone $rec;
-        if ($fresh) {
-            $this->apply_learner_fields($rec, $fresh);
+        if ($values) {
+            foreach ($values as $field => $value) {
+                $rec->$field = $value;
+            }
         }
 
         $userid = $this->match_or_create($rec, $old, $sectionid);
@@ -843,39 +882,50 @@ class sync {
     }
 
     /**
-     * Copies a learner's values from the API onto a learner record in memory.
+     * Cleans a learner from the API into the values stored on a learner record.
      *
-     * @param \stdClass $rec The learner record.
+     * Names and the email are cleaned like any text, and names are cut to the length of Moodle's name
+     * columns. The universal id, LSU id and student number decide which Moodle user the learner matches,
+     * so they are never altered: when one is not a valid identifier, the whole learner is rejected.
+     *
      * @param \stdClass $l The learner from the API.
+     * @return array|string The values keyed by learner field, or a description of the first invalid value.
      */
-    private function apply_learner_fields(\stdClass $rec, \stdClass $l): void {
-        $rec->student_number = self::str($l->student_number ?? '', 100);
-        $rec->universal_id = self::str($l->universal_id ?? '', 100);
-        $rec->lsu_id = self::str($l->lsu_id ?? '', 100);
-        $rec->email = self::str($l->email ?? '', 255);
-        $rec->first_name = self::str($l->first_name ?? '', 255);
-        $rec->last_name = self::str($l->last_name ?? '', 255);
+    public static function learner_values(\stdClass $l): array|string {
+        $values = [];
+        foreach (['universal_id', 'lsu_id', 'student_number'] as $field) {
+            $id = clean::id($l->$field ?? null, self::ID_LENGTH);
+            if ($id === null) {
+                return "an invalid $field '" . clean::text($l->$field ?? '', 80) . "'";
+            }
+            $values[$field] = $id;
+        }
+
+        $values['email'] = clean::text($l->email ?? '', 255);
+        $values['first_name'] = clean::text($l->first_name ?? '', self::NAME_LENGTH);
+        $values['last_name'] = clean::text($l->last_name ?? '', self::NAME_LENGTH);
+
+        return $values;
     }
 
     /**
      * Stores a new learner from the API.
      *
      * @param string $learnerid The learner UUID.
-     * @param \stdClass $l The learner from the API.
+     * @param array $values The cleaned values from learner_values().
      * @return \stdClass The stored learner record.
      */
-    private function insert_learner(string $learnerid, \stdClass $l): \stdClass {
+    private function insert_learner(string $learnerid, array $values): \stdClass {
         global $DB;
 
         $now = time();
-        $rec = (object) [
+        $rec = (object) ([
             'learnerid' => $learnerid,
             'userid' => 0,
             'matchstatus' => '',
             'timecreated' => $now,
             'timemodified' => $now,
-        ];
-        $this->apply_learner_fields($rec, $l);
+        ] + $values);
 
         try {
             $rec->id = $DB->insert_record(self::T_LEARNERS, $rec);
@@ -1235,7 +1285,7 @@ class sync {
             }
 
             if ($ufield === 'email') {
-                if (!validate_email($new)) {
+                if (!clean::valid_email($new)) {
                     $this->report->warning("$who: new email '$new' is not valid; not updated.");
                     $skipped[] = $lfield;
                     continue;
@@ -1321,7 +1371,7 @@ class sync {
         $email = trim((string) $rec->email);
         $username = \core_text::strtolower($email);
 
-        if ($email === '' || !validate_email($email)) {
+        if (!clean::valid_email($email)) {
             $this->fail_learner($rec, $old, 'invalid');
             $this->report->error("Learner {$rec->learnerid}: cannot create a user without a valid email ('$email').");
             return 0;
@@ -1407,19 +1457,6 @@ class sync {
     }
 
     /**
-     * Extracts a YYYY-MM-DD date from an API value.
-     *
-     * @param mixed $value The value from the API.
-     * @return string|null The date, or null when the value is not a date.
-     */
-    public static function date_or_null(mixed $value): ?string {
-        if (!is_string($value) || !preg_match('/^(\d{4}-\d{2}-\d{2})/', trim($value), $m)) {
-            return null;
-        }
-        return $m[1];
-    }
-
-    /**
      * Converts a YYYY-MM-DD date into a timestamp in the server timezone.
      *
      * @param string $date The date.
@@ -1436,71 +1473,5 @@ class sync {
             $dt = $dt->setTime(23, 59, 59);
         }
         return $dt->getTimestamp();
-    }
-
-    /**
-     * Converts an ISO 8601 date and time from the API into a Unix timestamp.
-     *
-     * @param mixed $value The value from the API, such as "2026-10-13T19:43:02.506595Z".
-     * @return int|null The timestamp, or null when the value is empty or not a date and time.
-     */
-    public static function datetime_to_ts(mixed $value): ?int {
-        if (!is_string($value) || trim($value) === '') {
-            return null;
-        }
-
-        // A value without its own offset is read in the server timezone.
-        try {
-            $dt = new \DateTimeImmutable(trim($value), \core_date::get_server_timezone_object());
-        } catch (\Exception $e) {
-            return null;
-        }
-
-        return $dt->getTimestamp();
-    }
-
-    /**
-     * Converts a whole-number value from the API into an integer.
-     *
-     * @param mixed $value The value from the API.
-     * @return int|null The integer, or null when the value is empty or not a whole number.
-     */
-    public static function int_or_null(mixed $value): ?int {
-        if (is_int($value)) {
-            return $value;
-        }
-        if (is_string($value) && preg_match('/^-?\d+$/', trim($value))) {
-            return (int) trim($value);
-        }
-
-        return null;
-    }
-
-    /**
-     * Converts a value to a trimmed string cut to a column's length, or null when it is empty.
-     *
-     * @param mixed $value The value.
-     * @param int $len The maximum length.
-     * @return string|null The string, or null when the value is empty.
-     */
-    private static function str_or_null(mixed $value, int $len): ?string {
-        $string = self::str($value ?? '', $len);
-        return $string === '' ? null : $string;
-    }
-
-    /**
-     * Converts a value to a trimmed string and cuts it to a column's length.
-     *
-     * A nested list or object is not a value for a single column, so it becomes an empty string.
-     *
-     * @param mixed $value The value.
-     * @param int $len The maximum length.
-     * @return string The string.
-     */
-    private static function str(mixed $value, int $len): string {
-        if (is_array($value) || is_object($value)) {
-            return '';
-        }
-        return \core_text::substr(trim((string) $value), 0, $len);
     }
 }

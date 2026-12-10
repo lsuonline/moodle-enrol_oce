@@ -59,7 +59,7 @@ class enrol_oce_plugin extends enrol_plugin {
             }
 
             // Log the summary, which also ends the emailed run log.
-            $report->log($report->summary());
+            $report->log_summary();
 
             // Email the run log after every full sync, whether or not anything went wrong.
             $report->send(true);
@@ -107,7 +107,7 @@ class enrol_oce_plugin extends enrol_plugin {
         }
 
         // Log the summary, which also ends the emailed run log.
-        $report->log($report->summary());
+        $report->log_summary();
         $report->send();
 
         return $report;

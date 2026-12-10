@@ -711,6 +711,146 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
+     * Checks that hostile section values are cleaned before they reach the metadata, the course and the group.
+     */
+    public function test_hostile_section_values_are_cleaned(): void {
+        global $DB;
+
+        set_config('creategroups', 1, 'enrol_oce');
+        $section = $this->section(79, '001');
+        $section['title'] = '<script>alert(1)</script>Intro to <b>Testing</b>';
+        $section['course_code'] = "D1\nPREVIEW";
+        $section['start_date'] = '2026-02-30';
+        $section['end_date'] = 'tomorrow';
+        $section['updated_at'] = '+1 year';
+        $section['due_date_rule']['days_after_enroll'] = '99999999999';
+        $section['due_date_rule']['grace_period_days'] = -5;
+        $section['due_date_rule']['rule_type'] = ['nested' => 'list'];
+        $this->state['sections'] = [79 => $section];
+
+        $this->run_full();
+
+        $rec = $DB->get_record('enrol_oce_sections', ['sectionid' => 79], '*', MUST_EXIST);
+        $this->assertSame('alert(1)Intro to Testing', $rec->title);
+        $this->assertSame('D1 PREVIEW', $rec->course_code);
+        $this->assertNull($rec->start_date);
+        $this->assertNull($rec->end_date);
+        $this->assertNull($rec->api_updated_at);
+        $this->assertNull($rec->due_days_after_enroll);
+        $this->assertNull($rec->due_grace_period_days);
+        $this->assertNull($rec->due_rule_type);
+
+        $course = $DB->get_record('course', ['id' => $rec->courseid], '*', MUST_EXIST);
+        $this->assertSame('alert(1)Intro to Testing (D1 PREVIEW-001)', $course->fullname);
+        $this->assertSame('D1 PREVIEW-001', $course->shortname);
+        $this->assertSame('D1 PREVIEW-001', $DB->get_field('groups', 'name', ['id' => $rec->groupid]));
+    }
+
+    /**
+     * Checks that a section without a valid numeric id is reported and never used in a request.
+     */
+    public function test_section_with_invalid_id_is_skipped(): void {
+        global $DB;
+
+        $bad = $this->section(80, '002');
+        $bad['id'] = '80/../../learners';
+        $this->state['sections'][] = $bad;
+
+        $report = $this->run_full();
+
+        $this->assertCount(1, $report->errors);
+        $this->assertSame(1, $DB->count_records('enrol_oce_sections'));
+        $this->assertSame([], array_filter($this->state['calls'], fn($url) => str_contains($url, '..')));
+    }
+
+    /**
+     * Checks that roster entries with unsafe learner ids are reported and skipped, and are never sent to the API.
+     */
+    public function test_invalid_learner_ids_are_skipped_and_never_requested(): void {
+        global $DB;
+
+        $this->state['rosters'][79][] = $this->entry('../../admin', 'enrolled', null, null);
+        $this->state['rosters'][79][] = $this->entry("x' OR '1'='1", 'enrolled', null, null);
+        $this->state['rosters'][79][] = ['id' => ['nested'], 'status' => 'enrolled'];
+
+        $report = $this->run_full();
+
+        $this->assertCount(3, $report->errors);
+        $this->assertSame(1, $DB->count_records('enrol_oce_enrollments'));
+        $this->assertSame(1, $DB->count_records('enrol_oce_learners'));
+        $this->assertSame(1, count(array_filter($this->state['calls'], fn($url) => str_contains($url, '/learners/'))));
+        $this->assertSame(1, $report->counts['enrolled']);
+    }
+
+    /**
+     * Checks that a new learner with an unsafe identifier is rejected rather than stored or given an account.
+     */
+    public function test_new_learner_with_invalid_identifier_is_rejected(): void {
+        global $DB;
+
+        $this->state['learners'][self::LEARNER]['universal_id'] = 'WD3<script>';
+
+        $report = $this->run_full();
+
+        $this->assertCount(1, $report->errors);
+        $this->assertStringContainsString("invalid universal_id 'WD3'", $report->errors[0]);
+        $this->assertSame(0, $report->counts['userscreated']);
+        $this->assertFalse($DB->record_exists('enrol_oce_learners', ['learnerid' => self::LEARNER]));
+        $this->assertFalse($DB->record_exists('user', ['username' => 'moodle.preview@example.com']));
+    }
+
+    /**
+     * Checks that a known learner whose refreshed identifier is unsafe keeps the stored details and user.
+     */
+    public function test_known_learner_with_invalid_identifier_keeps_stored_details(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['learners'][self::LEARNER]['lsu_id'] = "89-1\nforged";
+        $this->state['learners'][self::LEARNER]['first_name'] = 'Changed';
+        $report = $this->run_full();
+
+        $this->assertCount(1, $report->errors);
+        $this->assertStringContainsString('using stored details', $report->errors[0]);
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+        $this->assertSame('89-1', $DB->get_field('enrol_oce_learners', 'lsu_id', ['learnerid' => self::LEARNER]));
+        $this->assertSame('Preview', $DB->get_field('user', 'firstname', ['id' => $userid]));
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue((int) $DB->get_field('enrol_oce_sections', 'courseid',
+            ['sectionid' => 79]), $userid)->status);
+    }
+
+    /**
+     * Checks that names lose markup and line breaks before they reach the Moodle user.
+     */
+    public function test_learner_names_are_cleaned_for_the_user(): void {
+        global $DB;
+
+        $this->state['learners'][self::LEARNER]['first_name'] = "<img src=x onerror=alert(1)>Ann\r\nMarie";
+        $this->state['learners'][self::LEARNER]['last_name'] = str_repeat('L', 300);
+
+        $this->assertSame([], $this->run_full()->errors);
+
+        $user = $DB->get_record('user', ['id' => $this->linked_user(self::LEARNER)], '*', MUST_EXIST);
+        $this->assertSame('Ann Marie', $user->firstname);
+        $this->assertSame(str_repeat('L', 100), $user->lastname);
+    }
+
+    /**
+     * Checks that an email that does not fit Moodle's email column is not used to create a user.
+     */
+    public function test_overlong_email_does_not_create_a_user(): void {
+        $this->state['learners'][self::LEARNER]['email'] = str_repeat('a', 95) . '@example.com';
+
+        $report = $this->run_full();
+
+        $this->assertCount(1, $report->errors);
+        $this->assertStringContainsString('valid email', $report->errors[0]);
+        $this->assertSame(0, $report->counts['userscreated']);
+    }
+
+    /**
      * Checks that the reprocess event is logged in the course with its counts.
      */
     public function test_reprocess_event(): void {

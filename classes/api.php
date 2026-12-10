@@ -45,6 +45,12 @@ class api {
     /** @var int The maximum number of characters of a failed response body to include in an error. */
     private const SNIPPET_LENGTH = 300;
 
+    /** @var int The largest response body accepted, in bytes, which keeps a runaway response from exhausting memory. */
+    private const MAX_BODY_BYTES = 52428800;
+
+    /** @var int The deepest nesting accepted in a JSON response. */
+    private const MAX_JSON_DEPTH = 32;
+
     /** @var string The base URL, which always ends with a slash. */
     private string $baseurl;
 
@@ -124,14 +130,28 @@ class api {
     /**
      * Fetches a single learner.
      *
+     * The id must be a valid identifier, so a value such as "../admin" can never change the request path.
+     *
      * @param string $learnerid The learner UUID.
      * @return \stdClass|null The learner, or null when the endpoint returns HTTP 404.
+     * @throws moodle_exception When the id is not valid or the response is not a single object.
      */
     public function get_learner(string $learnerid): ?\stdClass {
-        $path = str_replace('{learnerid}', rawurlencode($learnerid), $this->learnerpath);
-        $data = $this->request($this->url($path), true);
+        $id = clean::id($learnerid, 64);
+        if ($id === null || $id === '') {
+            throw new moodle_exception('apibadlearnerid', 'enrol_oce', '', clean::text($learnerid, 80));
+        }
 
-        return $data === null ? null : (object) $data;
+        $url = $this->url(str_replace('{learnerid}', rawurlencode($id), $this->learnerpath));
+        $data = $this->request($url, true);
+        if ($data === null) {
+            return null;
+        }
+        if (!is_object($data)) {
+            throw new moodle_exception('apibadresponse', 'enrol_oce', '', $url);
+        }
+
+        return $data;
     }
 
     /**
@@ -159,22 +179,28 @@ class api {
 
             $data = $this->request($url);
 
-            // Read a paginated response that wraps its results.
-            if (is_object($data) && property_exists($data, 'results')) {
-                foreach ((array) $data->results as $row) {
-                    $results[] = (object) $row;
+            // Read a paginated response that wraps its results, or a plain list that has no wrapper.
+            if (is_object($data) && property_exists($data, 'results') && is_array($data->results)) {
+                $rows = $data->results;
+                $next = $data->next ?? null;
+                if ($next !== null && !is_string($next)) {
+                    throw new moodle_exception('apibadresponse', 'enrol_oce', '', $url);
                 }
-                $url = $this->resolve_next($data->next ?? null);
             } else if (is_array($data)) {
-
-                // Read a plain list that has no wrapper.
-                foreach ($data as $row) {
-                    $results[] = (object) $row;
-                }
-                $url = null;
+                $rows = $data;
+                $next = null;
             } else {
                 throw new moodle_exception('apibadresponse', 'enrol_oce', '', $url);
             }
+
+            // Every row must be an object, because a bare string or number is not a section or roster entry.
+            foreach ($rows as $row) {
+                if (!is_object($row)) {
+                    throw new moodle_exception('apibadresponse', 'enrol_oce', '', $url);
+                }
+                $results[] = $row;
+            }
+            $url = $this->resolve_next($next);
         }
 
         return $results;
@@ -193,6 +219,11 @@ class api {
         $next = trim((string) $next);
         if ($next === '') {
             return null;
+        }
+
+        // A link with spaces or control characters is not a URL the API would send.
+        if (preg_match('/[\x00-\x20\x7F]/', $next)) {
+            throw new moodle_exception('apibadresponse', 'enrol_oce', '', 'next link with invalid characters');
         }
 
         // Build an absolute URL from a relative next link, keeping the base URL's scheme, host and any port as written.
@@ -264,8 +295,11 @@ class api {
 
             // Return the decoded body when the request succeeded.
             if ($error === '' && $code >= 200 && $code < 300) {
+                if (strlen($body) > self::MAX_BODY_BYTES) {
+                    throw new moodle_exception('apibadresponse', 'enrol_oce', '', $url);
+                }
                 try {
-                    return json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+                    return json_decode($body, false, self::MAX_JSON_DEPTH, JSON_THROW_ON_ERROR);
                 } catch (\JsonException $e) {
                     throw new moodle_exception('apibadjson', 'enrol_oce', '', $url, $e->getMessage());
                 }
@@ -313,6 +347,7 @@ class api {
             'CURLOPT_TIMEOUT' => $this->timeout,
             'CURLOPT_CONNECTTIMEOUT' => min(15, $this->timeout),
             'CURLOPT_FOLLOWLOCATION' => false,
+            'CURLOPT_MAXFILESIZE' => self::MAX_BODY_BYTES,
         ]);
 
         $info = $curl->get_info();

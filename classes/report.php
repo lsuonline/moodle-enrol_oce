@@ -95,6 +95,8 @@ class report {
      * @param string $msg The message.
      */
     public function log(string $msg): void {
+        // Messages can hold values from the API, so a line break or control character in one cannot forge another line.
+        $msg = clean::log_line($msg);
         $this->lines[] = $msg;
         if (!$this->verbose) {
             return;
@@ -122,6 +124,7 @@ class report {
      * @param string $msg The message.
      */
     public function error(string $msg): void {
+        $msg = clean::log_line($msg);
         $this->errors[] = $msg;
         $this->log('  ERROR: ' . $msg);
     }
@@ -132,6 +135,7 @@ class report {
      * @param string $msg The message.
      */
     public function warning(string $msg): void {
+        $msg = clean::log_line($msg);
         $this->warnings[] = $msg;
         $this->log('  WARNING: ' . $msg);
     }
@@ -197,6 +201,15 @@ class report {
      */
     public function elapsed(): float {
         return round(microtime(true) - $this->starttime, 2);
+    }
+
+    /**
+     * Adds the summary of the run to the log, one line at a time.
+     */
+    public function log_summary(): void {
+        foreach (explode("\n", $this->summary()) as $line) {
+            $this->log($line);
+        }
     }
 
     /**
@@ -364,9 +377,12 @@ class report {
         $body = $this->email_body();
         $from = \core_user::get_noreply_user();
 
+        // Moodle builds the HTML part with text_to_html(), which does not escape, so send an escaped copy instead.
+        $html = \html_writer::tag('pre', s($body));
+
         $sent = 0;
         foreach ($recipients as $user) {
-            if (email_to_user($user, $from, $subject, $body)) {
+            if (email_to_user($user, $from, $subject, $body, $html)) {
                 $sent++;
             }
         }

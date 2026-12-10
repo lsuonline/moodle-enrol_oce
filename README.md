@@ -114,6 +114,28 @@ Network errors, HTTP 429 and 5xx are retried twice.
    learners and errors, then the full run log. A faculty reprocess sends the
    same email only when it had any of those problems.
 
+## Untrusted input
+
+Nothing from the web service is trusted. Every query uses placeholders or Moodle's
+record methods, so API values never become SQL. On top of that, `classes/clean.php`
+checks every value before it is stored or used:
+
+- Text (titles, codes, names, emails) loses HTML tags, control characters and
+  Unicode direction overrides, and is cut to its column's length. Names are cut to
+  Moodle's 100 characters.
+- Identifiers (learner ids, universal id, LSU id, student number) must be letters,
+  digits, `.`, `_` and `-`. They are never altered. A roster entry with a bad learner
+  id is skipped, and a learner with a bad identifier is rejected (or keeps its
+  stored details), with an error in the report.
+- Section ids must be positive whole numbers, day counts must be 0 to 36500, dates
+  must be real calendar dates, and timestamps must be ISO 8601. Words such as
+  `tomorrow` are not accepted.
+- A learner id is checked again before it goes into a request URL. Responses must
+  be JSON objects or lists of objects, nested at most 32 levels, and at most 50 MB.
+- Log lines can't contain line breaks, so a value can't forge a line in the log.
+  The emailed report's HTML part is escaped, because Moodle's own conversion
+  doesn't escape.
+
 ## Faculty reprocess
 
 Users with `enrol/oce:reprocess` (editing teachers and managers by default) see

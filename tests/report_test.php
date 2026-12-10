@@ -101,7 +101,7 @@ final class report_test extends \advanced_testcase {
     public function test_clean_email_has_header_then_full_log(): void {
         $report = $this->report();
         $report->inc('sections', 4);
-        $report->log($report->summary());
+        $report->log_summary();
 
         $lines = explode("\n", $report->email_body());
 
@@ -138,7 +138,7 @@ final class report_test extends \advanced_testcase {
         $unresolved = $this->report();
         $unresolved->duplicate($learner, [$user], 79, 'Moodle user 6 is already linked to learner L0', false,
             'Not resolved, and the learner was skipped.', '60% (...), threshold 80%');
-        $unresolved->log($unresolved->summary());
+        $unresolved->log_summary();
         $body = $unresolved->email_body();
         $this->assertStringContainsString('seconds with 1 error.', $body);
         $this->assertStringContainsString('  Resolution: Not resolved, and the learner was skipped.', $body);
@@ -150,6 +150,29 @@ final class report_test extends \advanced_testcase {
             'Resolved automatically.', '84% (...), threshold 80%');
         $this->assertSame(0, $resolved->error_count());
         $this->assertStringContainsString('seconds with 1 duplicate user resolved automatically.', $resolved->email_body());
+    }
+
+    /**
+     * Checks that a value from the API cannot add markup to the HTML email or forge a line in the log.
+     */
+    public function test_api_values_are_escaped_in_the_email_and_log(): void {
+        $this->resetAfterTest();
+        $this->preventResetByRollback();
+        $sink = $this->redirectEmails();
+
+        $report = $this->report();
+        $report->error("Learner <img src=x onerror=alert(1)>\nFull sync finished with no errors.");
+        $this->assertSame('  ERROR: Learner <img src=x onerror=alert(1)> Full sync finished with no errors.', end($report->lines));
+
+        $report->send();
+        $messages = $sink->get_messages();
+        $sink->close();
+
+        $this->assertCount(1, $messages);
+        $body = quoted_printable_decode($messages[0]->body);
+        $this->assertStringContainsString('<pre>', $body);
+        $this->assertStringContainsString('&lt;img src=x onerror=alert(1)&gt;', $body);
+        $this->assertStringNotContainsString('<img', $body);
     }
 
     /**

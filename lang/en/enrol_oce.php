@@ -118,6 +118,7 @@ $string['rosteractive'] = 'Enrolled on roster';
 // These strings are for errors.
 $string['notconfigured'] = 'The OCE enrollment plugin needs a base URL and bearer token.';
 $string['apirequestfailed'] = 'Request to {$a->url} failed: {$a->detail}';
+$string['apibadlearnerid'] = 'Refusing to look up an invalid learner id: {$a}';
 $string['apibadjson'] = 'Invalid JSON from {$a}';
 $string['apibadresponse'] = 'Unexpected response: {$a}';
 $string['apitoomanypages'] = 'Too many pages following {$a}';
