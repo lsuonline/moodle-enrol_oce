@@ -420,26 +420,40 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
-     * Checks that a new learner id for the same person is merged into the existing record when the score is high enough.
+     * Checks that a new learner id for the same person updates the existing record instead of adding one.
      */
-    public function test_same_person_with_new_learner_id_is_merged(): void {
+    public function test_same_person_with_new_learner_id_updates_existing_record(): void {
         global $DB;
 
         $this->run_full();
         $userid = $this->linked_user(self::LEARNER);
         $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $original = $DB->get_record('enrol_oce_learners', ['learnerid' => self::LEARNER], '*', MUST_EXIST);
 
         // Store the learner the way the live site had it: id, student number and email each missing their last character.
         $oldid = substr(self::LEARNER, 0, -1);
         $DB->set_field('enrol_oce_learners', 'learnerid', $oldid, ['learnerid' => self::LEARNER]);
         $DB->set_field('enrol_oce_learners', 'student_number', 'X-', ['learnerid' => $oldid]);
         $DB->set_field('enrol_oce_learners', 'email', 'moodle.preview@example.co', ['learnerid' => $oldid]);
+        $DB->set_field('enrol_oce_enrollments', 'learnerid', $oldid, ['learnerid' => self::LEARNER]);
 
         $report = $this->run_full();
 
-        $this->assertSame($userid, $this->linked_user(self::LEARNER));
-        $this->assertSame(sync::MERGED, $DB->get_field('enrol_oce_learners', 'matchstatus', ['learnerid' => $oldid]));
-        $this->assertSame($userid, (int) $DB->get_field('enrol_oce_learners', 'userid', ['learnerid' => $oldid]));
+        // One record remains: the original one, now with the new id, the old id kept, and fresh values.
+        $records = $DB->get_records('enrol_oce_learners', ['userid' => $userid]);
+        $this->assertCount(1, $records);
+        $record = reset($records);
+        $this->assertEquals($original->id, $record->id);
+        $this->assertSame(self::LEARNER, $record->learnerid);
+        $this->assertSame($oldid, $record->previous_learnerid);
+        $this->assertSame('moodle.preview@example.com', $record->email);
+        $this->assertSame('X-1', $record->student_number);
+        $this->assertEquals($original->timecreated, $record->timecreated);
+
+        // The roster rows moved to the new id, one per section.
+        $this->assertSame(0, $DB->count_records('enrol_oce_enrollments', ['learnerid' => $oldid]));
+        $this->assertSame(1, $DB->count_records('enrol_oce_enrollments', ['sectionid' => 79, 'learnerid' => self::LEARNER]));
+
         $this->assertCount(1, $report->duplicates);
         $this->assertSame(0, $report->unresolved());
         $this->assertSame(0, $report->error_count());
@@ -448,6 +462,14 @@ final class sync_test extends \advanced_testcase {
 
         // The next run finds nothing left to resolve.
         $this->assertCount(0, $this->run_full()->duplicates);
+
+        // A roster that still lists the old id resolves to the same record without adding one or calling the API for it.
+        $this->state['rosters'][79][] = $this->entry($oldid, 'enrolled', '2026-09-01', '2026-11-30');
+        $again = $this->run_full();
+        $this->assertSame([], $again->errors);
+        $this->assertCount(0, $again->duplicates);
+        $this->assertSame(1, $DB->count_records('enrol_oce_learners', ['userid' => $userid]));
+        $this->assertSame(0, $this->learner_calls($oldid));
     }
 
     /**

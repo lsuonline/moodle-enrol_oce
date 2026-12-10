@@ -82,7 +82,7 @@ $string['missingasunenrolled_desc'] = 'If a learner previously on a roster no lo
 // These strings are for the user settings.
 $string['userheading'] = 'Users';
 $string['mergethreshold'] = 'Same-person match threshold (%)';
-$string['mergethreshold_desc'] = 'When a learner\'s Moodle user is already linked to another learner record, the two records are scored out of 100: universal id 30, LSU id 25, student number 15, email 15, first name 8 and last name 7. Ids only count when they match exactly; email and names also count when nearly identical. Fields missing on either side are left out. At or above this score, and with the universal id or LSU id matching exactly, the records are treated as the same person: the new one is linked to the user and the old one is marked as merged. Below it, the learner is skipped and reported as an error. Every duplicate is emailed with its score and resolution. 0 turns automatic merging off.';
+$string['mergethreshold_desc'] = 'When a learner\'s Moodle user is already linked to another learner record, the two records are scored out of 100: universal id 30, LSU id 25, student number 15, email 15, first name 8 and last name 7. Ids only count when they match exactly; email and names also count when nearly identical. Fields missing on either side are left out. At or above this score, and with the universal id or LSU id matching exactly, the records are treated as the same person: the existing record takes the new learner id, keeps the old id as its previous id, and stays linked to the user, so each person has one record. Below it, the learner is skipped and reported as an error. Every duplicate is emailed with its score and resolution. 0 turns automatic merging off.';
 $string['auth'] = 'Authentication for new users';
 $string['auth_desc'] = 'New users get username and email set to the learner\'s email and ID number set to the universal id.';
 $string['refreshlearners'] = 'Refresh learner details';
@@ -128,6 +128,7 @@ $string['emptyshortname'] = 'Section {$a}: the short name template produced an e
 // These strings describe the stored data for the privacy API.
 $string['privacy:metadata:enrol_oce_learners'] = 'Learner details received from the OCE web service and the Moodle user they map to.';
 $string['privacy:metadata:enrol_oce_learners:learnerid'] = 'The learner\'s id in the OCE system.';
+$string['privacy:metadata:enrol_oce_learners:previous_learnerid'] = 'The learner\'s previous id in the OCE system, when it changed.';
 $string['privacy:metadata:enrol_oce_learners:userid'] = 'The Moodle user.';
 $string['privacy:metadata:enrol_oce_learners:student_number'] = 'Student number.';
 $string['privacy:metadata:enrol_oce_learners:universal_id'] = 'Universal id.';

@@ -97,5 +97,54 @@ function xmldb_enrol_oce_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026121000, 'enrol', 'oce');
     }
 
+    if ($oldversion < 2026121005) {
+
+        // Add the column that keeps a learner's previous UUID, so one record per person survives a new UUID.
+        $table = new xmldb_table('enrol_oce_learners');
+        $field = new xmldb_field('previous_learnerid', XMLDB_TYPE_CHAR, '64', null, null, null, null, 'learnerid');
+        if (!$dbman->field_exists($table, $field)) {
+            $dbman->add_field($table, $field);
+        }
+        $index = new xmldb_index('previous_learnerid', XMLDB_INDEX_NOTUNIQUE, ['previous_learnerid']);
+        if (!$dbman->index_exists($table, $index)) {
+            $dbman->add_index($table, $index);
+        }
+
+        // Fold each merged record from version 0.4.4 into the active record linked to the same user.
+        $merged = $DB->get_records('enrol_oce_learners', ['matchstatus' => 'merged'], 'id');
+        foreach ($merged as $old) {
+            $active = $DB->get_records_select('enrol_oce_learners',
+                "userid = :userid AND userid > 0 AND matchstatus <> 'merged'",
+                ['userid' => $old->userid], 'timemodified DESC, id DESC', '*', 0, 1);
+            $active = reset($active);
+
+            // A merged record with nothing to fold into is simply a matched record again.
+            if (!$active) {
+                $DB->set_field('enrol_oce_learners', 'matchstatus', 'matched', ['id' => $old->id]);
+                continue;
+            }
+
+            // Move the old record's roster rows to the active learner, dropping any that the active learner already has.
+            foreach ($DB->get_records('enrol_oce_enrollments', ['learnerid' => $old->learnerid]) as $row) {
+                $taken = ['sectionid' => $row->sectionid, 'learnerid' => $active->learnerid];
+                if ($DB->record_exists('enrol_oce_enrollments', $taken)) {
+                    $DB->delete_records('enrol_oce_enrollments', ['id' => $row->id]);
+                } else {
+                    $DB->set_field('enrol_oce_enrollments', 'learnerid', $active->learnerid, ['id' => $row->id]);
+                }
+            }
+
+            // Keep the old UUID and the earliest creation time on the active record, then remove the old record.
+            $DB->update_record('enrol_oce_learners', (object) [
+                'id' => $active->id,
+                'previous_learnerid' => $old->learnerid,
+                'timecreated' => min((int) $old->timecreated, (int) $active->timecreated),
+            ]);
+            $DB->delete_records('enrol_oce_learners', ['id' => $old->id]);
+        }
+
+        upgrade_plugin_savepoint(true, 2026121005, 'enrol', 'oce');
+    }
+
     return true;
 }

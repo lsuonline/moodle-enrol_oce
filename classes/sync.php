@@ -46,9 +46,6 @@ class sync {
     /** @var string The status this plugin records for a learner who is no longer on the roster. */
     public const STATUS_MISSING = 'missing';
 
-    /** @var string The match status of a learner record that was merged into a newer record for the same person. */
-    public const MERGED = 'merged';
-
     /** @var string The name of the sections table. */
     private const T_SECTIONS = 'enrol_oce_sections';
 
@@ -463,12 +460,6 @@ class sync {
         $entries = count($roster) === 1 ? '1 roster entry' : count($roster) . ' roster entries';
         $this->report->log("  Section $sectionid: $entries.");
 
-        $existing = $DB->get_records(self::T_ENROLLMENTS, ['sectionid' => $sectionid], '', '*');
-        $bylearner = [];
-        foreach ($existing as $row) {
-            $bylearner[$row->learnerid] = $row;
-        }
-
         $seen = [];
         $now = time();
 
@@ -486,14 +477,15 @@ class sync {
             $timestart = $start ? self::date_to_ts($start, false) : 0;
             $timeend = $end ? self::date_to_ts($end, true) : 0;
 
-            // Resolve the Moodle user for this learner.
+            // Resolve the Moodle user for this learner, which can move roster rows to a learner's new id.
             $userid = $this->resolve_user($learnerid, $sectionid);
 
-            // Remember which user this roster row pointed at on the last run.
-            $prevuserid = isset($bylearner[$learnerid]) ? (int) $bylearner[$learnerid]->userid : 0;
+            // Read the roster row after resolving, and remember which user it pointed at on the last run.
+            $stored = $DB->get_record(self::T_ENROLLMENTS, ['sectionid' => $sectionid, 'learnerid' => $learnerid]) ?: null;
+            $prevuserid = $stored ? (int) $stored->userid : 0;
 
             // Store the roster metadata.
-            $row = $bylearner[$learnerid] ?? (object) [
+            $row = $stored ?? (object) [
                 'sectionid' => $sectionid,
                 'learnerid' => $learnerid,
                 'timecreated' => $now,
@@ -535,6 +527,10 @@ class sync {
 
         // Handle learners who are no longer on the roster at all.
         if (!empty($this->config->missingasunenrolled)) {
+            $bylearner = [];
+            foreach ($DB->get_records(self::T_ENROLLMENTS, ['sectionid' => $sectionid]) as $row) {
+                $bylearner[$row->learnerid] = $row;
+            }
             $gone = array_diff_key($bylearner, $seen);
 
             // An empty roster with stored rows looks like an API problem rather than a mass drop, so leave it alone.
@@ -786,13 +782,17 @@ class sync {
         }
 
         $rec = $DB->get_record(self::T_LEARNERS, ['learnerid' => $learnerid]) ?: null;
+
+        // An id kept as another record's previous id resolves through that record, so an old id still on a roster changes nothing.
+        if (!$rec) {
+            $current = $DB->get_record(self::T_LEARNERS, ['previous_learnerid' => $learnerid], '*', IGNORE_MULTIPLE);
+            if ($current) {
+                return $this->usercache[$learnerid] = $this->resolve_user($current->learnerid, $sectionid);
+            }
+        }
+
         $refresh = !empty($this->config->refreshlearners);
         $linkedlive = $rec && $rec->userid && $DB->record_exists('user', ['id' => $rec->userid, 'deleted' => 0]);
-
-        // A learner merged into a newer record keeps its user and never drives user updates, so the two records cannot disagree.
-        if ($linkedlive && $rec->matchstatus === self::MERGED) {
-            return $this->usercache[$learnerid] = (int) $rec->userid;
-        }
 
         // When refreshing is off, a known and linked learner skips the API entirely.
         if (!$refresh && $linkedlive) {
@@ -905,8 +905,9 @@ class sync {
      * reported as a duplicate, with a match score for each user. When the chosen user is already linked to
      * another learner, the two are treated as one person if the user matches this learner exactly, or if
      * matcher::compare() scores the two learner records at or above the configured threshold with the
-     * universal id or LSU id matching exactly. The older record is then marked as merged and this learner is
-     * linked to the user; otherwise this learner is skipped. Every duplicate is reported with its resolution.
+     * universal id or LSU id matching exactly. The existing record then takes this learner's id and values and
+     * keeps its old id as previous_learnerid, so each person has one record; otherwise this learner is skipped.
+     * Every duplicate is reported with its resolution.
      *
      * A learner linked to a user for the first time brings the user's details in line with the learner's,
      * apart from an ID number the user already has. After that, only values that changed since the last run
@@ -996,13 +997,18 @@ class sync {
         }
 
         // A user may only belong to one learner, unless the two learner records describe the same person.
-        $other = $DB->get_record_select(self::T_LEARNERS,
-            'userid = :userid AND learnerid <> :learnerid AND matchstatus <> :merged',
-            ['userid' => $target->id, 'learnerid' => $rec->learnerid, 'merged' => self::MERGED], '*', IGNORE_MULTIPLE);
+        $other = $DB->get_record_select(self::T_LEARNERS, 'userid = :userid AND learnerid <> :learnerid',
+            ['userid' => $target->id, 'learnerid' => $rec->learnerid], '*', IGNORE_MULTIPLE);
         if ($other) {
-            if (!$this->merge_if_same_person($rec, $old, $other, $target, $how, $sectionid)) {
+            $merged = $this->merge_if_same_person($rec, $old, $other, $target, $how, $sectionid);
+            if (!$merged) {
                 return 0;
             }
+
+            // Carry on with the existing record, which was already linked to this user, so only changed values are pushed.
+            $rec = $merged;
+            $old = $other;
+            $linked = $target;
         }
 
         // Report a change of user.
@@ -1037,8 +1043,10 @@ class sync {
     /**
      * Decides whether a learner and the other learner record already linked to its user are the same person.
      *
-     * When they are, the other record is marked as merged and the duplicate is reported as resolved. When
-     * they are not, this learner is skipped and the duplicate is reported as unresolved, with what to do.
+     * When they are, the existing record takes this learner's id and keeps its old id as previous_learnerid,
+     * this learner's own record is removed, the existing record's roster rows move to the new id, and the
+     * duplicate is reported as resolved. When they are not, this learner is skipped and the duplicate is
+     * reported as unresolved, with what to do.
      *
      * @param \stdClass $rec The learner record with its current values.
      * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
@@ -1046,10 +1054,10 @@ class sync {
      * @param \stdClass $target The Moodle user.
      * @param string $how How the user was matched, which is used in the report.
      * @param int $sectionid The section that needs the learner, which is used in the report.
-     * @return bool True when the records were merged and this learner should be linked to the user.
+     * @return \stdClass|null The existing record carrying this learner's id and values, or null when they were not merged.
      */
     private function merge_if_same_person(\stdClass $rec, ?\stdClass $old, \stdClass $other, \stdClass $target,
-            string $how, int $sectionid): bool {
+            string $how, int $sectionid): ?\stdClass {
         global $DB;
 
         $threshold = (int) ($this->config->mergethreshold ?? 80);
@@ -1059,20 +1067,36 @@ class sync {
         $reason = "Moodle user {$target->id} ({$target->username}, matched by $how) is already linked to "
             . "learner {$other->learnerid}";
 
-        // Merge the older record into this one when the user matches exactly, or the score and an exact id make them one person.
+        // Update the existing record when the user matches exactly, or the score and an exact id make them one person.
         if ($exact || matcher::is_same_person($result, $threshold)) {
             $why = $exact
                 ? 'This learner matches the Moodle user exactly on ID number, email and username'
                 : 'The two learner records describe the same person';
+
+            // Remove this learner's own record first, because the learner id must stay unique.
+            if (!empty($rec->id) && (int) $rec->id !== (int) $other->id) {
+                $DB->delete_records(self::T_LEARNERS, ['id' => $rec->id]);
+            }
             $DB->update_record(self::T_LEARNERS, (object) [
                 'id' => $other->id,
-                'matchstatus' => self::MERGED,
+                'learnerid' => $rec->learnerid,
+                'previous_learnerid' => $other->learnerid,
                 'timemodified' => time(),
             ]);
+            $this->rekey_enrollments($other->learnerid, $rec->learnerid);
+
             $this->report->duplicate($rec, [$target], $sectionid, $reason, true,
-                "Resolved automatically. $why, so it is now linked to Moodle user {$target->id} and "
-                . "learner {$other->learnerid} is marked as merged into it.", $score);
-            return true;
+                "Resolved automatically. $why, so the existing learner record was updated to learner id {$rec->learnerid}, "
+                . "keeps {$other->learnerid} as its previous id, and stays linked to Moodle user {$target->id}.", $score);
+
+            // Return the existing record with this learner's current values, ready to be saved.
+            $survivor = clone $rec;
+            $survivor->id = $other->id;
+            $survivor->previous_learnerid = $other->learnerid;
+            $survivor->userid = $other->userid;
+            $survivor->matchstatus = $other->matchstatus;
+            $survivor->timecreated = $other->timecreated;
+            return $survivor;
         }
 
         // Say why the records were not merged and what an administrator can do.
@@ -1085,10 +1109,28 @@ class sync {
         }
         $this->fail_learner($rec, $old, 'duplicate');
         $this->report->duplicate($rec, [$target], $sectionid, $reason, false,
-            "Not resolved, and the learner was skipped. $why If they are the same person, set the matchstatus of "
-            . "learner {$other->learnerid} in enrol_oce_learners to 'merged' and the next sync links this learner. "
+            "Not resolved, and the learner was skipped. $why If they are the same person, delete the record for "
+            . "learner {$other->learnerid} from enrol_oce_learners and the next sync links this learner to the user. "
             . "If they are different people, correct the email or ID number of Moodle user {$target->id}.", $score);
-        return false;
+        return null;
+    }
+
+    /**
+     * Moves roster rows from a learner's old id to its new id, keeping one row per section.
+     *
+     * Where the new id already has a row in a section, that row is removed and the old one takes its place,
+     * so the row with the enrolment history survives.
+     *
+     * @param string $oldid The learner's previous id.
+     * @param string $newid The learner's new id.
+     */
+    private function rekey_enrollments(string $oldid, string $newid): void {
+        global $DB;
+
+        foreach ($DB->get_records(self::T_ENROLLMENTS, ['learnerid' => $oldid]) as $row) {
+            $DB->delete_records(self::T_ENROLLMENTS, ['sectionid' => $row->sectionid, 'learnerid' => $newid]);
+            $DB->set_field(self::T_ENROLLMENTS, 'learnerid', $newid, ['id' => $row->id]);
+        }
     }
 
     /**

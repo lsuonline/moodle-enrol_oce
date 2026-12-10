@@ -50,6 +50,7 @@ class provider implements
     public static function get_metadata(collection $collection): collection {
         $collection->add_database_table('enrol_oce_learners', [
             'learnerid' => 'privacy:metadata:enrol_oce_learners:learnerid',
+            'previous_learnerid' => 'privacy:metadata:enrol_oce_learners:previous_learnerid',
             'userid' => 'privacy:metadata:enrol_oce_learners:userid',
             'student_number' => 'privacy:metadata:enrol_oce_learners:student_number',
             'universal_id' => 'privacy:metadata:enrol_oce_learners:universal_id',
@@ -130,7 +131,7 @@ class provider implements
         foreach ($contextlist->get_contexts() as $context) {
             if ($context->contextlevel == CONTEXT_USER) {
                 $rows = $DB->get_records('enrol_oce_learners', ['userid' => $userid],
-                    '', 'learnerid, student_number, universal_id, lsu_id, email, first_name, last_name');
+                    '', 'learnerid, previous_learnerid, student_number, universal_id, lsu_id, email, first_name, last_name');
                 writer::with_context($context)->export_data($sub, (object) ['learners' => array_values($rows)]);
             } else if ($context->contextlevel == CONTEXT_COURSE) {
                 $rows = $DB->get_records('enrol_oce_enrollments',

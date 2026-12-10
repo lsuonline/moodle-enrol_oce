@@ -40,6 +40,7 @@
       <FIELDS>
         <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
         <FIELD NAME="learnerid" TYPE="char" LENGTH="64" NOTNULL="true" SEQUENCE="false" COMMENT="This is the learner UUID from the API."/>
+        <FIELD NAME="previous_learnerid" TYPE="char" LENGTH="64" NOTNULL="false" SEQUENCE="false" COMMENT="This is the learner UUID this record had before the API gave the same person a new one."/>
         <FIELD NAME="userid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="This is the mapped Moodle user id, or 0 when the learner is not mapped."/>
         <FIELD NAME="student_number" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false"/>
         <FIELD NAME="universal_id" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false"/>
@@ -56,6 +57,7 @@
       </KEYS>
       <INDEXES>
         <INDEX NAME="learnerid" UNIQUE="true" FIELDS="learnerid"/>
+        <INDEX NAME="previous_learnerid" UNIQUE="false" FIELDS="previous_learnerid"/>
         <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
       </INDEXES>
     </TABLE>

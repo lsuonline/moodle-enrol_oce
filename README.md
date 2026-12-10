@@ -78,9 +78,12 @@ Network errors, HTTP 429 and 5xx are retried twice.
    - The chosen user is already linked to another learner record: the two are
      treated as one person if the user matches the learner exactly, or if the
      two learner records score at or above the *Same-person match threshold*
-     (default 80%) with the universal id or LSU id matching exactly. The older
-     record is then marked `merged` and the learner is linked (resolved);
-     otherwise the learner is skipped.
+     (default 80%) with the universal id or LSU id matching exactly. The
+     existing record is then updated in place: it takes the new learner id,
+     keeps the old one in `previous_learnerid`, and its roster rows move to the
+     new id, so each person has one record (resolved). Otherwise the learner
+     is skipped. A roster that still lists the old id resolves to the same
+     record.
 
    The score weighs universal id 30, LSU id 25, student number 15, email 15,
    first name 8 and last name 7. Ids only count when exact; email and names
