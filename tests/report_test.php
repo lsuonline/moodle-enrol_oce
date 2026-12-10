@@ -69,7 +69,7 @@ final class report_test extends \advanced_testcase {
 
         $this->assertCount(1, $messages);
         $this->assertStringContainsString('completed with no problems (Full sync)', $messages[0]->subject);
-        $this->assertStringContainsString('RUN LOG:', $messages[0]->body);
+        $this->assertStringContainsString('RUN LOG', $messages[0]->body);
         $this->assertStringContainsString('Fetched 4 sections.', $messages[0]->body);
     }
 
@@ -90,27 +90,41 @@ final class report_test extends \advanced_testcase {
         $this->assertCount(1, $messages);
         $this->assertStringContainsString('0 duplicate users, 0 warnings, 1 errors', $messages[0]->subject);
         $body = $messages[0]->body;
-        $this->assertStringContainsString('ERRORS:', $body);
-        $this->assertLessThan(strpos($body, 'RUN LOG:'), strpos($body, 'ERRORS:'));
-        $this->assertSame(1, substr_count($report->email_body(), 'Section 79 roster: HTTP 500'));
+        $this->assertStringContainsString('ERRORS', $body);
+        $this->assertLessThan(strpos($body, 'RUN LOG'), strpos($body, 'ERRORS'));
+        $this->assertStringContainsString('ERROR: Section 79 roster: HTTP 500', $body);
     }
 
     /**
-     * Checks that the email shows each fact once, with no zero counts and no repeated summary.
+     * Checks that a clean run's email has the short header and then the complete log, summary included.
      */
-    public function test_email_has_no_repeated_information(): void {
+    public function test_clean_email_has_header_then_full_log(): void {
         $report = $this->report();
         $report->inc('sections', 4);
-        $report->warning('user 43: idnumber already belongs to another user; not updated.');
-        $report->log($report->summary(), false);
+        $report->log($report->summary());
 
-        $body = $report->email_body();
+        $lines = explode("\n", $report->email_body());
 
-        $this->assertStringContainsString('sections:', $body);
-        $this->assertStringNotContainsString('coursescreated:', $body);
-        $this->assertStringNotContainsString('finished in', $body);
-        $this->assertSame(1, substr_count($body, 'idnumber already belongs to another user'));
-        $this->assertStringContainsString('Fetched 4 sections.', $body);
+        $this->assertStringStartsWith('Site: ', $lines[0]);
+        $this->assertStringStartsWith('Started: ', $lines[1]);
+        $this->assertMatchesRegularExpression('/^Full sync finished in [\d.]+ seconds with no errors\.$/', $lines[2]);
+        $this->assertSame(['', str_repeat('-', 60), 'RUN LOG', str_repeat('-', 60), ''], array_slice($lines, 3, 5));
+        $this->assertSame('Starting OCE enrollment.', $lines[8]);
+        $this->assertContains('  coursescreated:    0', $lines);
+        $this->assertContains('  errors:            0', $lines);
+    }
+
+    /**
+     * Checks that the header names each kind of problem with the right plural.
+     */
+    public function test_header_names_the_problems(): void {
+        $report = $this->report();
+        $report->error('Section 79 roster: HTTP 500');
+        $report->warning('First warning.');
+        $report->warning('Second warning.');
+
+        $this->assertStringContainsString('finished in', $report->email_body());
+        $this->assertStringContainsString(' seconds with 1 error and 2 warnings.', $report->email_body());
     }
 
     /**

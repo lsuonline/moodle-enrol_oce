@@ -116,6 +116,7 @@ class sync {
      * Runs a full sync of every section and every roster.
      */
     public function run_full(): void {
+        $this->report->log('Fetching sections.');
 
         try {
             $sections = $this->api()->get_sections();
@@ -416,6 +417,7 @@ class sync {
         }
 
         try {
+            $this->report->log("Course {$course->id} ({$course->shortname}): " . count($sections) . ' section(s).');
 
             $instance = $this->plugin->get_or_create_instance($course);
 
@@ -456,7 +458,7 @@ class sync {
         }
 
         $entries = count($roster) === 1 ? '1 roster entry' : count($roster) . ' roster entries';
-        $this->report->log("Section $sectionid (course $courseid, {$course->shortname}): $entries.");
+        $this->report->log("  Section $sectionid: $entries.");
 
         $existing = $DB->get_records(self::T_ENROLLMENTS, ['sectionid' => $sectionid], '', '*');
         $bylearner = [];

@@ -54,9 +54,6 @@ class report {
     /** @var string[] Every progress line from the run, which the email includes as the run log. */
     public array $lines = [];
 
-    /** @var array<int,bool> The indexes of lines left out of the emailed run log because the email shows them elsewhere. */
-    private array $notemailed = [];
-
     /** @var string[] The error messages. */
     public array $errors = [];
 
@@ -96,12 +93,8 @@ class report {
      * Keeps a progress line for the email and prints it when the report is verbose.
      *
      * @param string $msg The message.
-     * @param bool $emailed False to leave the line out of the emailed run log, because the email shows it elsewhere.
      */
-    public function log(string $msg, bool $emailed = true): void {
-        if (!$emailed) {
-            $this->notemailed[count($this->lines)] = true;
-        }
+    public function log(string $msg): void {
         $this->lines[] = $msg;
         if (!$this->verbose) {
             return;
@@ -130,7 +123,7 @@ class report {
      */
     public function error(string $msg): void {
         $this->errors[] = $msg;
-        $this->log('  ERROR: ' . $msg, false);
+        $this->log('  ERROR: ' . $msg);
     }
 
     /**
@@ -140,7 +133,7 @@ class report {
      */
     public function warning(string $msg): void {
         $this->warnings[] = $msg;
-        $this->log('  WARNING: ' . $msg, false);
+        $this->log('  WARNING: ' . $msg);
     }
 
     /**
@@ -162,7 +155,7 @@ class report {
                 'reason' => $reason,
                 'sections' => [],
             ];
-            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}) - $reason", false);
+            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}) - $reason");
         }
         $this->duplicates[$key]->sections[$sectionid] = $sectionid;
     }
@@ -197,34 +190,22 @@ class report {
     /**
      * Builds the full plain-text body of the administrator email.
      *
-     * Each fact appears once. The subject carries the duplicate, warning and error totals, the counts list
-     * only what is not zero, the problem sections list each problem in full, and the run log leaves out the
-     * lines those sections and the summary already show.
+     * The email starts with a short header that says how the run went, then lists any duplicates,
+     * warnings and errors in full, and ends with the complete run log, which includes the summary.
      *
      * @return string The email body.
      */
     public function email_body(): string {
         global $CFG;
 
-        $started = userdate((int) $this->starttime, get_string('strftimedatetimeaccurate', 'langconfig'));
-
         $out = [];
         $out[] = "Site: {$CFG->wwwroot}";
-        $out[] = "Started: $started (took {$this->elapsed()} seconds)";
-
-        // List only the counts that are not zero.
-        $counts = array_filter($this->counts);
-        if ($counts) {
-            $out[] = 'Counts:';
-            foreach ($counts as $key => $value) {
-                $out[] = sprintf('  %-18s %d', $key . ':', $value);
-            }
-        }
+        $out[] = 'Started: ' . userdate((int) $this->starttime, get_string('strftimedatetimeaccurate', 'langconfig'));
+        $out[] = "{$this->label} finished in {$this->elapsed()} seconds with {$this->outcome()}.";
         $out[] = '';
 
         if ($this->duplicates) {
-            $out[] = 'LEARNERS MATCHING MORE THAN ONE MOODLE USER (skipped):';
-            $out[] = str_repeat('-', 60);
+            array_push($out, ...self::banner('LEARNERS MATCHING MORE THAN ONE MOODLE USER (SKIPPED)'));
             foreach ($this->duplicates as $dup) {
                 $l = $dup->learner;
                 $out[] = "Learner {$l->learnerid}";
@@ -242,8 +223,7 @@ class report {
         }
 
         if ($this->warnings) {
-            $out[] = 'USER UPDATES AND RELINKS TO CHECK:';
-            $out[] = str_repeat('-', 60);
+            array_push($out, ...self::banner('USER UPDATES AND RELINKS TO CHECK'));
             foreach ($this->warnings as $w) {
                 $out[] = "  - $w";
             }
@@ -251,24 +231,52 @@ class report {
         }
 
         if ($this->errors) {
-            $out[] = 'ERRORS:';
-            $out[] = str_repeat('-', 60);
+            array_push($out, ...self::banner('ERRORS'));
             foreach ($this->errors as $e) {
                 $out[] = "  - $e";
             }
             $out[] = '';
         }
 
-        // Add the run log, leaving out the lines shown above.
-        $out[] = 'RUN LOG:';
-        $out[] = str_repeat('-', 60);
-        foreach ($this->lines as $i => $line) {
-            if (!isset($this->notemailed[$i])) {
-                $out[] = $line;
+        // Add the complete run log under its own banner.
+        array_push($out, ...self::banner('RUN LOG'));
+        array_push($out, ...$this->lines);
+
+        return implode("\n", $out);
+    }
+
+    /**
+     * Builds the lines of a section banner for the email, with a rule above and below the title and a blank line after.
+     *
+     * @param string $title The section title.
+     * @return string[] The banner lines.
+     */
+    private static function banner(string $title): array {
+        $rule = str_repeat('-', 60);
+        return [$rule, $title, $rule, ''];
+    }
+
+    /**
+     * Describes the run's problems for the email header, such as "no errors" or "1 error and 2 warnings".
+     *
+     * @return string The description.
+     */
+    private function outcome(): string {
+        $parts = [];
+        $problems = ['error' => $this->errors, 'warning' => $this->warnings, 'duplicate user' => $this->duplicates];
+        foreach ($problems as $noun => $list) {
+            $n = count($list);
+            if ($n) {
+                $parts[] = $n . ' ' . $noun . ($n === 1 ? '' : 's');
             }
         }
 
-        return implode("\n", $out);
+        if (!$parts) {
+            return 'no errors';
+        }
+
+        $last = array_pop($parts);
+        return $parts ? implode(', ', $parts) . ' and ' . $last : $last;
     }
 
     /**
