@@ -54,6 +54,9 @@ class report {
     /** @var string[] Every progress line from the run, which the email includes as the run log. */
     public array $lines = [];
 
+    /** @var array<int,bool> The indexes of lines left out of the emailed run log because the email shows them elsewhere. */
+    private array $notemailed = [];
+
     /** @var string[] The error messages. */
     public array $errors = [];
 
@@ -93,8 +96,12 @@ class report {
      * Keeps a progress line for the email and prints it when the report is verbose.
      *
      * @param string $msg The message.
+     * @param bool $emailed False to leave the line out of the emailed run log, because the email shows it elsewhere.
      */
-    public function log(string $msg): void {
+    public function log(string $msg, bool $emailed = true): void {
+        if (!$emailed) {
+            $this->notemailed[count($this->lines)] = true;
+        }
         $this->lines[] = $msg;
         if (!$this->verbose) {
             return;
@@ -123,7 +130,7 @@ class report {
      */
     public function error(string $msg): void {
         $this->errors[] = $msg;
-        $this->log('  ERROR: ' . $msg);
+        $this->log('  ERROR: ' . $msg, false);
     }
 
     /**
@@ -133,7 +140,7 @@ class report {
      */
     public function warning(string $msg): void {
         $this->warnings[] = $msg;
-        $this->log('  WARNING: ' . $msg);
+        $this->log('  WARNING: ' . $msg, false);
     }
 
     /**
@@ -155,7 +162,7 @@ class report {
                 'reason' => $reason,
                 'sections' => [],
             ];
-            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}) - $reason");
+            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}) - $reason", false);
         }
         $this->duplicates[$key]->sections[$sectionid] = $sectionid;
     }
@@ -190,15 +197,29 @@ class report {
     /**
      * Builds the full plain-text body of the administrator email.
      *
+     * Each fact appears once. The subject carries the duplicate, warning and error totals, the counts list
+     * only what is not zero, the problem sections list each problem in full, and the run log leaves out the
+     * lines those sections and the summary already show.
+     *
      * @return string The email body.
      */
     public function email_body(): string {
         global $CFG;
 
+        $started = userdate((int) $this->starttime, get_string('strftimedatetimeaccurate', 'langconfig'));
+
         $out = [];
         $out[] = "Site: {$CFG->wwwroot}";
-        $out[] = 'Started: ' . userdate((int) $this->starttime, get_string('strftimedatetimeaccurate', 'langconfig'));
-        $out[] = $this->summary();
+        $out[] = "Started: $started (took {$this->elapsed()} seconds)";
+
+        // List only the counts that are not zero.
+        $counts = array_filter($this->counts);
+        if ($counts) {
+            $out[] = 'Counts:';
+            foreach ($counts as $key => $value) {
+                $out[] = sprintf('  %-18s %d', $key . ':', $value);
+            }
+        }
         $out[] = '';
 
         if ($this->duplicates) {
@@ -238,10 +259,14 @@ class report {
             $out[] = '';
         }
 
-        // Add the full run log, which matches what the task printed.
+        // Add the run log, leaving out the lines shown above.
         $out[] = 'RUN LOG:';
         $out[] = str_repeat('-', 60);
-        array_push($out, ...$this->lines);
+        foreach ($this->lines as $i => $line) {
+            if (!isset($this->notemailed[$i])) {
+                $out[] = $line;
+            }
+        }
 
         return implode("\n", $out);
     }

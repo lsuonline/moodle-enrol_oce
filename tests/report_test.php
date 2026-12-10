@@ -92,7 +92,25 @@ final class report_test extends \advanced_testcase {
         $body = $messages[0]->body;
         $this->assertStringContainsString('ERRORS:', $body);
         $this->assertLessThan(strpos($body, 'RUN LOG:'), strpos($body, 'ERRORS:'));
-        $this->assertStringContainsString('ERROR: Section 79 roster: HTTP 500', $body);
+        $this->assertSame(1, substr_count($report->email_body(), 'Section 79 roster: HTTP 500'));
+    }
+
+    /**
+     * Checks that the email shows each fact once, with no zero counts and no repeated summary.
+     */
+    public function test_email_has_no_repeated_information(): void {
+        $report = $this->report();
+        $report->inc('sections', 4);
+        $report->warning('user 43: idnumber already belongs to another user; not updated.');
+        $report->log($report->summary(), false);
+
+        $body = $report->email_body();
+
+        $this->assertStringContainsString('sections:', $body);
+        $this->assertStringNotContainsString('coursescreated:', $body);
+        $this->assertStringNotContainsString('finished in', $body);
+        $this->assertSame(1, substr_count($body, 'idnumber already belongs to another user'));
+        $this->assertStringContainsString('Fetched 4 sections.', $body);
     }
 
     /**

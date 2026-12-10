@@ -50,15 +50,14 @@ class enrol_oce_plugin extends enrol_plugin {
         }
 
         try {
-            $report->log('Starting OCE enrollment.');
-
             try {
                 (new \enrol_oce\sync($report))->run_full();
             } catch (\Throwable $e) {
                 $report->error($e->getMessage());
             }
 
-            $report->log($report->summary());
+            // Print the summary for the task log, which the email shows in its own form instead.
+            $report->log($report->summary(), false);
 
             // Email the run log after every full sync, whether or not anything went wrong.
             $report->send(true);
@@ -105,7 +104,8 @@ class enrol_oce_plugin extends enrol_plugin {
             $report->error($e->getMessage());
         }
 
-        $report->log($report->summary());
+        // Print the summary for the page, which the email shows in its own form instead.
+        $report->log($report->summary(), false);
         $report->send();
 
         return $report;

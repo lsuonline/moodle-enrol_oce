@@ -116,7 +116,6 @@ class sync {
      * Runs a full sync of every section and every roster.
      */
     public function run_full(): void {
-        $this->report->log('Fetching sections.');
 
         try {
             $sections = $this->api()->get_sections();
@@ -417,7 +416,6 @@ class sync {
         }
 
         try {
-            $this->report->log("Course {$course->id} ({$course->shortname}): " . count($sections) . ' section(s).');
 
             $instance = $this->plugin->get_or_create_instance($course);
 
@@ -425,7 +423,7 @@ class sync {
             $wanted = [];
 
             foreach ($sections as $sectionid => $rec) {
-                $this->collect_section($rec, $courseid, $wanted);
+                $this->collect_section($rec, $course, $wanted);
             }
 
             $this->apply($instance, $wanted);
@@ -440,12 +438,13 @@ class sync {
      * Fetches one section's roster, stores its metadata, and adds each entry to the plan.
      *
      * @param \stdClass $rec The section record.
-     * @param int $courseid The Moodle course id.
+     * @param \stdClass $course The Moodle course.
      * @param array $wanted The plan for the course, as built by want().
      */
-    private function collect_section(\stdClass $rec, int $courseid, array &$wanted): void {
+    private function collect_section(\stdClass $rec, \stdClass $course, array &$wanted): void {
         global $DB;
 
+        $courseid = (int) $course->id;
         $sectionid = (int) $rec->sectionid;
         $groupid = (int) $rec->groupid;
 
@@ -456,7 +455,8 @@ class sync {
             return;
         }
 
-        $this->report->log("  Section $sectionid: " . count($roster) . ' roster entries.');
+        $entries = count($roster) === 1 ? '1 roster entry' : count($roster) . ' roster entries';
+        $this->report->log("Section $sectionid (course $courseid, {$course->shortname}): $entries.");
 
         $existing = $DB->get_records(self::T_ENROLLMENTS, ['sectionid' => $sectionid], '', '*');
         $bylearner = [];
