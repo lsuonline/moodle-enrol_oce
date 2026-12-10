@@ -26,7 +26,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'enrol_oce';
-$plugin->version   = 2026121000;
+$plugin->version   = 2026121001;
 
 // The plugin requires Moodle 4.5 or later.
 $plugin->requires  = 2024100700;
@@ -34,4 +34,4 @@ $plugin->requires  = 2024100700;
 // The plugin supports Moodle 4.5 through 5.3.
 $plugin->supported = [405, 503];
 $plugin->maturity  = MATURITY_BETA;
-$plugin->release   = '0.4.0-Disastrous-Dingo';
+$plugin->release   = '0.4.1-Disastrous-Dingo';

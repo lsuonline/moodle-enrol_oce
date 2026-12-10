@@ -85,8 +85,10 @@ Network errors, HTTP 429 and 5xx are retried twice.
    - optional: learners who vanish from a roster are treated as unenrolled.
      An entirely empty roster is never treated this way.
    Each roster row records what happened in `moodlestatus`.
-7. If anything was a duplicate, a skipped update, a moved learner or an error, the report recipients (or all site
-   admins) get one email listing them.
+7. After every scheduled full sync, the report recipients (or all site admins)
+   get one email: a summary, then any duplicates, skipped updates, moved
+   learners and errors, then the full run log. A faculty reprocess sends the
+   same email only when it had any of those problems.
 
 ## Faculty reprocess
 
@@ -104,11 +106,10 @@ pulls fresh rosters for just that course and shows the log and a summary.
 | `enrol_oce_learners` | `learnerid` | Learner fields, `userid`, `matchstatus` |
 | `enrol_oce_enrollments` | `sectionid, learnerid` | Roster status and dates, `userid`, `courseid`, `moodlestatus` |
 
-No metadata is stored as JSON. Dates from the API (`start_date`, `end_date`,
-`enrollment_start_date`, `enrollment_end_date`) are kept as `YYYY-MM-DD` text,
-the enrolment window is also kept as Moodle timestamps (`timestart`,
-`timeend`), and API date-times (`due_fixed_date`, `due_rule_updated_at`,
-`api_updated_at`) are Unix timestamps.
+Dates come from the API (`start_date`, `end_date`, `enrollment_start_date`,
+`enrollment_end_date`) are kept as `YYYY-MM-DD` text, the enrolment window
+is also kept as Moodle timestamps (`timestart`, `timeend`), and API date-times
+ (`due_fixed_date`, `due_rule_updated_at`, `api_updated_at`) are Unix timestamps.
 
 Deleting a Moodle course clears its section mappings and roster rows; deleting a
 Moodle user removes their learner and roster rows. Each faculty reprocess is

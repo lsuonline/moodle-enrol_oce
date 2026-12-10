@@ -59,7 +59,9 @@ class enrol_oce_plugin extends enrol_plugin {
             }
 
             $report->log($report->summary());
-            $report->send();
+
+            // Email the run log after every full sync, whether or not anything went wrong.
+            $report->send(true);
 
             // Store the time and summary of this run for the settings page.
             set_config('lastfullsync', time(), 'enrol_oce');

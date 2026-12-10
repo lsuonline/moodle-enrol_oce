@@ -21,7 +21,9 @@ defined('MOODLE_INTERNAL') || die();
 /**
  * Collects the counts, duplicate users, warnings and errors from one run.
  *
- * Duplicates, warnings and errors are emailed to the configured contacts at the end of the run.
+ * Every progress line is kept, so the email can include the full run log. The scheduled full sync
+ * emails the configured contacts after every run, and a faculty reprocess emails them only when
+ * there are duplicates, warnings or errors.
  *
  * @package    enrol_oce
  * @copyright  2026 onwards LSU Online & Continuing Education
@@ -48,6 +50,9 @@ class report {
 
     /** @var array The duplicate user matches, keyed by learner id. */
     public array $duplicates = [];
+
+    /** @var string[] Every progress line from the run, which the email includes as the run log. */
+    public array $lines = [];
 
     /** @var string[] The error messages. */
     public array $errors = [];
@@ -85,11 +90,12 @@ class report {
     }
 
     /**
-     * Prints a progress line.
+     * Keeps a progress line for the email and prints it when the report is verbose.
      *
      * @param string $msg The message.
      */
     public function log(string $msg): void {
+        $this->lines[] = $msg;
         if (!$this->verbose) {
             return;
         }
@@ -191,6 +197,7 @@ class report {
 
         $out = [];
         $out[] = "Site: {$CFG->wwwroot}";
+        $out[] = 'Started: ' . userdate((int) $this->starttime, get_string('strftimedatetimeaccurate', 'langconfig'));
         $out[] = $this->summary();
         $out[] = '';
 
@@ -228,21 +235,30 @@ class report {
             foreach ($this->errors as $e) {
                 $out[] = "  - $e";
             }
+            $out[] = '';
         }
+
+        // Add the full run log, which matches what the task printed.
+        $out[] = 'RUN LOG:';
+        $out[] = str_repeat('-', 60);
+        array_push($out, ...$this->lines);
 
         return implode("\n", $out);
     }
 
     /**
-     * Emails any duplicates, warnings and errors to the configured contacts.
+     * Emails the report, with any duplicates, warnings and errors and the full run log, to the configured contacts.
      *
+     * @param bool $always True to email even when the run had no duplicates, warnings or errors.
      * @return int The number of recipients emailed.
      */
-    public function send(): int {
+    public function send(bool $always = false): int {
         global $DB, $CFG;
 
-        // Stop when there is nothing worth emailing.
-        if (empty($this->duplicates) && empty($this->errors) && empty($this->warnings)) {
+        $problems = $this->duplicates || $this->errors || $this->warnings;
+
+        // Stop when there is nothing worth emailing and an email was not requested anyway.
+        if (!$always && !$problems) {
             return 0;
         }
 
@@ -267,9 +283,11 @@ class report {
             $recipients = get_admins();
         }
 
-        $subject = sprintf('[%s] OCE enrollment: %d duplicate users, %d warnings, %d errors (%s)',
-            format_string(get_site()->shortname), count($this->duplicates), count($this->warnings),
-            count($this->errors), $this->label);
+        $site = format_string(get_site()->shortname);
+        $subject = $problems
+            ? sprintf('[%s] OCE enrollment: %d duplicate users, %d warnings, %d errors (%s)', $site,
+                count($this->duplicates), count($this->warnings), count($this->errors), $this->label)
+            : sprintf('[%s] OCE enrollment: completed with no problems (%s)', $site, $this->label);
         $body = $this->email_body();
         $from = \core_user::get_noreply_user();
 

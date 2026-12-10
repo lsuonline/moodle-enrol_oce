@@ -89,7 +89,7 @@ $string['refreshlearners_desc'] = 'Fetch every learner from the learner endpoint
 // These strings are for the notification settings.
 $string['notifyheading'] = 'Notifications';
 $string['contacts'] = 'Report recipients';
-$string['contacts_desc'] = 'Comma-separated usernames emailed a list of duplicate users, skipped user updates, relinked learners and errors after each run that has any. Empty means all site admins.';
+$string['contacts_desc'] = 'Comma-separated usernames emailed the full log after every scheduled full sync, with any duplicate users, skipped user updates, relinked learners and errors listed first. A faculty reprocess emails them only when it has any of those. Empty means all site admins.';
 
 // These strings are for the scheduled task and the status section.
 $string['task_fullsync'] = 'OCE enrollment: full sync';
