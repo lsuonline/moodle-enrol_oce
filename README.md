@@ -1,2 +1,103 @@
-# moodle-enrol_oce
-We don't have an official name for project DLOWE, but here is it's enrollment provider for Moodle
+# OCE Enrollment (enrol_oce)
+
+Moodle enrollment plugin for the LSU Online & Continuing Education Moodle web service.
+It creates courses from sections, creates or matches users from learners, enrolls
+them with the roster's start and end dates, and keeps the API data as metadata.
+
+- Moodle 4.5 – 5.3
+- PHP 8.3 – 8.5
+
+## Install
+
+Everything is done in the browser; nothing needs the command line.
+
+1. Copy this folder to `enrol/oce` (Moodle 5.1+: `public/enrol/oce`).
+2. Visit Site administration > Notifications to install it.
+3. Enable **OCE enrollment** in Site administration > Plugins > Enrolments >
+   Manage enrol plugins.
+4. Fill in the base URL and bearer token in the plugin's settings.
+
+Syncing runs only from the scheduled task **OCE enrollment: full sync**
+(enabled, every 2 hours at :17; change it under Site administration > Server >
+Scheduled tasks). Until the plugin is enabled and has a base URL and token, the
+task does nothing. The settings page shows when the last full sync ran and its
+summary. There is no web page or CLI script that runs a sync; the only other
+way in is the faculty **Reprocess** button for a single course.
+
+## Endpoints
+
+All paths are relative to the base URL and editable in settings.
+
+| Setting | Default | Notes |
+| --- | --- | --- |
+| Sections | `sections/` | Paginated (`next`) list of sections |
+| Roster | `sections/{sectionid}/roster/` | Paginated list; each entry's `id` is the learner id |
+| Learner | `learners/{learnerid}/` | One learner |
+
+Every request sends `Authorization: Bearer <token>`. `next` links are followed
+whether absolute or relative, but never to a host other than the base URL's.
+Network errors, HTTP 429 and 5xx are retried twice.
+
+## How a run works
+
+1. **Sections** are stored in `enrol_oce_sections` (including `grading_scheme`
+   and the raw `due_date_rule` JSON). Only sections whose status is in
+   *Section statuses to enroll* (default `active`) go further.
+2. **Course mapping**: an existing mapping, else a course with the templated
+   ID number (default `oce-{id}`), else the templated short name (default
+   `{course_code}-{section_number}`), else a new course in the configured
+   category with the section's start/end dates. Templates that give several
+   sections the same short name put them in one course; turn on
+   *Create a group per section* to keep them apart.
+3. **Rosters** are fetched per course. Each entry is stored in
+   `enrol_oce_enrollments`.
+4. **Learners**: new learners are always fetched. With *Refresh learner
+   details* on (default), every learner is fetched once per run; with it off,
+   a learner already linked to a live user is not looked up again. The Moodle
+   user is chosen in this order:
+   1. `universal_id` changed since last run **and** username and email both
+      match one user: that user (the id was corrected);
+   2. exactly one user with `idnumber = universal_id`: that user, even if
+      email/username point elsewhere;
+   3. the user the learner is already linked to;
+   4. exactly one user with `username = email` or `email = email`
+      (case-insensitive);
+   5. no match: a user is created (username and email = email, idnumber =
+      universal_id, auth from settings).
+
+   Several users at step 2 or 4, or a user already linked to another learner,
+   is a duplicate: logged, skipped, and emailed. If a learner moves to a
+   different user, the old user gets the unenrol action for that learner's
+   sections and the move is emailed.
+5. **User updates**: first name, last name, email and universal id (idnumber)
+   that changed in the API since the last run are pushed to the user. Username
+   follows email only for accounts whose username currently equals their
+   email. A change is skipped (and emailed every run until resolved) if the new
+   email, username or idnumber belongs to another user; the old value stays in
+   metadata so it is retried.
+6. **Enrollment** per user per course:
+   - `enrolled` on any of the course's sections: active, with `timestart` =
+     earliest `enrollment_start_date` (00:00) and `timeend` = latest
+     `enrollment_end_date` (23:59:59), server timezone; no end date = no end;
+   - otherwise `unenrolled`: the configured action (suspend, suspend and
+     remove roles, unenrol, or keep);
+   - optional: learners who vanish from a roster are treated as unenrolled.
+     An entirely empty roster is never treated this way.
+   Each roster row records what happened in `moodlestatus`.
+7. If anything was a duplicate, a skipped update, a moved learner or an error, the report recipients (or all site
+   admins) get one email listing them.
+
+## Faculty reprocess
+
+Users with `enrol/oce:reprocess` (editing teachers and managers by default) see
+**Reprocess OCE enrollment** under the course's Participants menu when the
+course has sections mapped to it. The page lists the sections; the button
+pulls fresh rosters for just that course and shows the log and a summary.
+
+## Tables
+
+| Table | Key | Holds |
+| --- | --- | --- |
+| `enrol_oce_sections` | `sectionid` | Section fields, due date rule, `courseid`, `groupid` |
+| `enrol_oce_learners` | `learnerid` | Learner fields, `userid`, `matchstatus` |
+| `enrol_oce_enrollments` | `sectionid, learnerid` | Roster status and dates, `userid`, `courseid`, `moodlestatus` |

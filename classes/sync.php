@@ -1,0 +1,1253 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace enrol_oce;
+
+defined('MOODLE_INTERNAL') || die();
+
+/**
+ * Synchronizes sections, learners and enrollments from the OCE web service into Moodle.
+ *
+ * Sections from the sections endpoint are stored in enrol_oce_sections and mapped to
+ * Moodle courses, which are found or created. Roster entries from the roster endpoint
+ * are stored in enrol_oce_enrollments and applied as user enrolments. Learners from the
+ * learner endpoint are stored in enrol_oce_learners and mapped to Moodle users, which
+ * are found or created.
+ *
+ * Rosters are applied one course at a time, so a learner who is in two sections of the
+ * same course stays enrolled if either section lists them as enrolled.
+ *
+ * @package    enrol_oce
+ * @copyright  2026 onwards LSU Online & Continuing Education
+ * @author     Robert Russo
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+class sync {
+
+    /** @var string The roster status for an active enrollment. */
+    public const STATUS_ENROLLED = 'enrolled';
+
+    /** @var string The roster status for a dropped enrollment. */
+    public const STATUS_UNENROLLED = 'unenrolled';
+
+    /** @var string The status this plugin records for a learner who is no longer on the roster. */
+    public const STATUS_MISSING = 'missing';
+
+    /** @var string The name of the sections table. */
+    private const T_SECTIONS = 'enrol_oce_sections';
+
+    /** @var string The name of the learners table. */
+    private const T_LEARNERS = 'enrol_oce_learners';
+
+    /** @var string The name of the enrollments table. */
+    private const T_ENROLLMENTS = 'enrol_oce_enrollments';
+
+    /** @var \stdClass The plugin configuration. */
+    private \stdClass $config;
+
+    /** @var api|null The API client, which is created on first use. */
+    private ?api $api;
+
+    /** @var report The report for this run. */
+    private report $report;
+
+    /** @var \enrol_oce_plugin The enrol plugin instance. */
+    private \enrol_oce_plugin $plugin;
+
+    /** @var array<string,int> Moodle user ids keyed by learner id for this run, where 0 means the learner could not be resolved. */
+    private array $usercache = [];
+
+    /** @var string[] The section statuses whose rosters are processed. */
+    private array $activestatuses;
+
+    /**
+     * Sets up a run.
+     *
+     * @param report $report The report that receives progress, counts and problems.
+     * @param api|null $api The API client, or null to build one from the configuration on first use.
+     * @param \stdClass|null $config The plugin configuration, or null to load it.
+     */
+    public function __construct(report $report, ?api $api = null, ?\stdClass $config = null) {
+        global $CFG;
+        require_once($CFG->dirroot . '/enrol/oce/lib.php');
+        require_once($CFG->dirroot . '/user/lib.php');
+        require_once($CFG->dirroot . '/course/lib.php');
+        require_once($CFG->dirroot . '/group/lib.php');
+
+        $this->report = $report;
+        $this->api = $api;
+        $this->config = $config ?? get_config('enrol_oce');
+        $this->plugin = enrol_get_plugin('oce');
+
+        $statuses = (string) ($this->config->activestatuses ?? 'active');
+        $this->activestatuses = array_filter(array_map(
+            fn($s) => \core_text::strtolower(trim($s)),
+            explode(',', $statuses)
+        ));
+
+        if (!enrol_is_enabled('oce')) {
+            $this->report->log('WARNING: the OCE enrolment plugin is not enabled; its enrolments will not grant access.');
+        }
+    }
+
+    /**
+     * Returns the API client, building it on first use so that configuration errors are reported instead of being fatal.
+     *
+     * @return api The API client.
+     */
+    private function api(): api {
+        return $this->api ??= new api($this->config);
+    }
+
+    /**
+     * Runs a full sync of every section and every roster.
+     */
+    public function run_full(): void {
+        $this->report->log('Fetching sections.');
+
+        try {
+            $sections = $this->api()->get_sections();
+        } catch (\Throwable $e) {
+            $this->report->error('Could not fetch sections: ' . $e->getMessage());
+            return;
+        }
+
+        $this->report->log('Fetched ' . count($sections) . ' sections.');
+
+        // Map each section to a course and group the sections by course.
+        $bycourse = [];
+        foreach ($sections as $section) {
+            try {
+                $rec = $this->upsert_section($section);
+                $this->report->inc('sections');
+
+                // Only active sections get courses and enrolments.
+                if (!$this->is_active($rec)) {
+                    $this->report->log("Section {$rec->sectionid} is '{$rec->status}', skipping rosters.");
+                    continue;
+                }
+
+                $courseid = $this->ensure_course($rec);
+                if ($courseid) {
+                    $this->ensure_group($rec);
+                    $bycourse[$courseid][$rec->sectionid] = $rec;
+                }
+            } catch (\Throwable $e) {
+                $id = $section->id ?? '?';
+                $this->report->error("Section $id: " . $e->getMessage());
+            }
+        }
+
+        // Apply the rosters one course at a time.
+        foreach ($bycourse as $courseid => $recs) {
+            $this->process_course($courseid, $recs);
+        }
+    }
+
+    /**
+     * Reprocesses one Moodle course from the rosters of the sections mapped to it.
+     *
+     * @param int $courseid The Moodle course id.
+     * @return bool False when the course has no mapped sections, otherwise true.
+     */
+    public function run_course(int $courseid): bool {
+        global $DB;
+
+        $recs = $DB->get_records(self::T_SECTIONS, ['courseid' => $courseid], 'sectionid');
+
+        if (!$recs) {
+            $this->report->log("Course $courseid has no OCE sections mapped to it.");
+            return false;
+        }
+
+        // Key the active sections by their API section id.
+        $active = [];
+        foreach ($recs as $rec) {
+            if ($this->is_active($rec)) {
+                $this->ensure_group($rec);
+                $active[$rec->sectionid] = $rec;
+            } else {
+                $this->report->log("Section {$rec->sectionid} is '{$rec->status}', skipping.");
+            }
+        }
+
+        if ($active) {
+            $this->process_course($courseid, $active);
+        }
+
+        return true;
+    }
+
+    /**
+     * Checks whether a section's status is one whose roster is processed.
+     *
+     * @param \stdClass $rec The section record.
+     * @return bool True when the section is active.
+     */
+    private function is_active(\stdClass $rec): bool {
+        return in_array(\core_text::strtolower((string) $rec->status), $this->activestatuses, true);
+    }
+
+    /**
+     * Inserts or updates the stored metadata for a section from the API.
+     *
+     * @param \stdClass $s The section from the API.
+     * @return \stdClass The stored section record.
+     */
+    private function upsert_section(\stdClass $s): \stdClass {
+        global $DB;
+
+        if (!isset($s->id) || !is_numeric($s->id)) {
+            throw new \moodle_exception('apibadresponse', 'enrol_oce', '', 'section without id');
+        }
+
+        $rule = isset($s->due_date_rule) ? (object) $s->due_date_rule : null;
+
+        $data = (object) [
+            'sectionid' => (int) $s->id,
+            'course_code' => self::str($s->course_code ?? '', 100),
+            'code' => self::str($s->code ?? '', 100),
+            'section_number' => self::str($s->section_number ?? '', 100),
+            'title' => self::str($s->title ?? '', 255),
+            'status' => self::str($s->status ?? '', 50),
+            'start_date' => self::date_or_null($s->start_date ?? null),
+            'end_date' => self::date_or_null($s->end_date ?? null),
+            'grading_scheme' => self::str($s->grading_scheme ?? '', 50),
+            'due_rule_type' => $rule ? self::str($rule->rule_type ?? '', 50) : null,
+            'due_date_rule' => $rule ? json_encode($rule) : null,
+            'api_updated_at' => self::str($s->updated_at ?? '', 40),
+            'timemodified' => time(),
+        ];
+
+        $existing = $DB->get_record(self::T_SECTIONS, ['sectionid' => $data->sectionid]);
+
+        if ($existing) {
+            $data->id = $existing->id;
+            $data->courseid = $existing->courseid;
+            $data->groupid = $existing->groupid;
+            $DB->update_record(self::T_SECTIONS, $data);
+        } else {
+            $data->courseid = 0;
+            $data->groupid = 0;
+            $data->timecreated = $data->timemodified;
+            $data->id = $DB->insert_record(self::T_SECTIONS, $data);
+        }
+
+        return $data;
+    }
+
+    /**
+     * Replaces the placeholders in a naming template with values from a section record.
+     *
+     * @param string $template The template, such as "{course_code}-{section_number}".
+     * @param \stdClass $rec The section record.
+     * @return string The rendered and trimmed text.
+     */
+    public static function render(string $template, \stdClass $rec): string {
+        $vars = [
+            '{id}' => (string) $rec->sectionid,
+            '{course_code}' => (string) $rec->course_code,
+            '{code}' => (string) $rec->code,
+            '{section_number}' => (string) $rec->section_number,
+            '{title}' => (string) $rec->title,
+            '{status}' => (string) $rec->status,
+            '{start_date}' => (string) $rec->start_date,
+            '{end_date}' => (string) $rec->end_date,
+            '{grading_scheme}' => (string) $rec->grading_scheme,
+        ];
+
+        return trim(strtr($template, $vars));
+    }
+
+    /**
+     * Finds or creates the Moodle course for a section and stores the mapping.
+     *
+     * The existing mapping is used first, then a course with the templated ID number, and then a
+     * course with the templated short name. Several sections can map to one course when the
+     * templates give them the same short name.
+     *
+     * @param \stdClass $rec The section record, which is updated in place.
+     * @return int The course id, or 0 when there is no course.
+     */
+    private function ensure_course(\stdClass $rec): int {
+        global $DB;
+
+        // Use the existing mapping if it still points at a course that exists.
+        if ($rec->courseid && $DB->record_exists('course', ['id' => $rec->courseid])) {
+            return (int) $rec->courseid;
+        }
+
+        $idnumber = self::render((string) ($this->config->idnumbertemplate ?? 'oce-{id}'), $rec);
+        $shortname = self::render((string) ($this->config->shortnametemplate ?? '{course_code}-{section_number}'), $rec);
+        $fullname = self::render((string) ($this->config->fullnametemplate ?? '{title}'), $rec);
+
+        $course = false;
+        if ($idnumber !== '') {
+            $course = $DB->get_record('course', ['idnumber' => $idnumber], 'id, shortname');
+        }
+        if (!$course && $shortname !== '') {
+            $course = $DB->get_record('course', ['shortname' => $shortname], 'id, shortname');
+        }
+
+        if ($course) {
+            $this->report->log("Section {$rec->sectionid} mapped to existing course {$course->id} ({$course->shortname}).");
+            $this->report->inc('coursesmapped');
+        } else if (!empty($this->config->createcourses)) {
+            if ($shortname === '') {
+                throw new \moodle_exception('emptyshortname', 'enrol_oce', '', $rec->sectionid);
+            }
+
+            // Fall back to the default category if the configured one no longer exists.
+            $category = (int) ($this->config->category ?? 0);
+            if (!$category || !$DB->record_exists('course_categories', ['id' => $category])) {
+                $category = \core_course_category::get_default()->id;
+            }
+
+            $new = (object) [
+                'category' => $category,
+                'fullname' => $fullname !== '' ? $fullname : $shortname,
+                'shortname' => $shortname,
+                'idnumber' => $idnumber,
+                'visible' => empty($this->config->coursevisible) ? 0 : 1,
+                'summary' => '',
+                'summaryformat' => FORMAT_HTML,
+            ];
+            if ($rec->start_date) {
+                $new->startdate = self::date_to_ts($rec->start_date, false);
+            }
+            if ($rec->end_date) {
+                $new->enddate = self::date_to_ts($rec->end_date, true);
+            }
+
+            $course = create_course($new);
+            $this->report->log("Section {$rec->sectionid}: created course {$course->id} ({$course->shortname}).");
+            $this->report->inc('coursescreated');
+        } else {
+            $this->report->log("Section {$rec->sectionid}: no course '$shortname' and course creation is off.");
+            return 0;
+        }
+
+        // Store the mapping.
+        $rec->courseid = (int) $course->id;
+        $DB->set_field(self::T_SECTIONS, 'courseid', $rec->courseid, ['id' => $rec->id]);
+
+        return $rec->courseid;
+    }
+
+    /**
+     * Finds or creates the group for a section when groups per section are turned on.
+     *
+     * @param \stdClass $rec The section record, which is updated in place.
+     * @return int The group id, or 0 when there is no group.
+     */
+    private function ensure_group(\stdClass $rec): int {
+        global $DB;
+
+        if (empty($this->config->creategroups) || !$rec->courseid) {
+            return 0;
+        }
+
+        // Use the existing group if it is still in the same course.
+        if ($rec->groupid && $DB->record_exists('groups', ['id' => $rec->groupid, 'courseid' => $rec->courseid])) {
+            return (int) $rec->groupid;
+        }
+
+        $idnumber = 'oce-section-' . $rec->sectionid;
+        $name = self::render((string) ($this->config->grouptemplate ?? '{course_code}-{section_number}'), $rec);
+        $name = $name !== '' ? $name : $idnumber;
+
+        $groupid = $DB->get_field('groups', 'id', ['courseid' => $rec->courseid, 'idnumber' => $idnumber]);
+        if (!$groupid) {
+            $groupid = groups_get_group_by_name($rec->courseid, $name);
+        }
+        if (!$groupid) {
+            $groupid = groups_create_group((object) [
+                'courseid' => $rec->courseid,
+                'name' => $name,
+                'idnumber' => $idnumber,
+            ]);
+            $this->report->log("Section {$rec->sectionid}: created group '$name'.");
+        }
+
+        $rec->groupid = (int) $groupid;
+        $DB->set_field(self::T_SECTIONS, 'groupid', $rec->groupid, ['id' => $rec->id]);
+
+        return $rec->groupid;
+    }
+
+    /**
+     * Fetches the roster of every section mapped to a course and applies them.
+     *
+     * @param int $courseid The Moodle course id.
+     * @param \stdClass[] $sections The section records, keyed by API section id.
+     */
+    private function process_course(int $courseid, array $sections): void {
+        global $DB;
+
+        $course = $DB->get_record('course', ['id' => $courseid]);
+        if (!$course) {
+            $this->report->error("Course $courseid no longer exists.");
+            return;
+        }
+
+        // Process each course only once at a time, so the scheduled task and a faculty reprocess cannot overlap.
+        $factory = \core\lock\lock_config::get_lock_factory('enrol_oce');
+        $lock = $factory->get_lock('course_' . $courseid, 60);
+        if (!$lock) {
+            $this->report->error("Course $courseid ({$course->shortname}) is already being processed; skipped.");
+            return;
+        }
+
+        try {
+            $this->report->log("Course {$course->id} ({$course->shortname}): " . count($sections) . ' section(s).');
+
+            $instance = $this->plugin->get_or_create_instance($course);
+
+            // Collect what each user's enrolment in this course should look like, keyed by user id.
+            $wanted = [];
+
+            foreach ($sections as $sectionid => $rec) {
+                $this->collect_section($rec, $courseid, $wanted);
+            }
+
+            $this->apply($instance, $wanted);
+        } catch (\Throwable $e) {
+            $this->report->error("Course $courseid: " . $e->getMessage());
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /**
+     * Fetches one section's roster, stores its metadata, and adds each entry to the plan.
+     *
+     * @param \stdClass $rec The section record.
+     * @param int $courseid The Moodle course id.
+     * @param array $wanted The plan for the course, as built by want().
+     */
+    private function collect_section(\stdClass $rec, int $courseid, array &$wanted): void {
+        global $DB;
+
+        $sectionid = (int) $rec->sectionid;
+        $groupid = (int) $rec->groupid;
+
+        try {
+            $roster = $this->api()->get_roster($sectionid);
+        } catch (\Throwable $e) {
+            $this->report->error("Section $sectionid roster: " . $e->getMessage());
+            return;
+        }
+
+        $this->report->log("  Section $sectionid: " . count($roster) . ' roster entries.');
+
+        $existing = $DB->get_records(self::T_ENROLLMENTS, ['sectionid' => $sectionid], '', '*');
+        $bylearner = [];
+        foreach ($existing as $row) {
+            $bylearner[$row->learnerid] = $row;
+        }
+
+        $seen = [];
+        $now = time();
+
+        foreach ($roster as $entry) {
+            $learnerid = trim((string) ($entry->id ?? ''));
+            if ($learnerid === '') {
+                $this->report->error("Section $sectionid: roster entry without a learner id.");
+                continue;
+            }
+            $seen[$learnerid] = true;
+
+            $status = \core_text::strtolower(trim((string) ($entry->status ?? '')));
+            $start = self::date_or_null($entry->enrollment_start_date ?? null);
+            $end = self::date_or_null($entry->enrollment_end_date ?? null);
+            $timestart = $start ? self::date_to_ts($start, false) : 0;
+            $timeend = $end ? self::date_to_ts($end, true) : 0;
+
+            // Resolve the Moodle user for this learner.
+            $userid = $this->resolve_user($learnerid, $sectionid);
+
+            // Remember which user this roster row pointed at on the last run.
+            $prevuserid = isset($bylearner[$learnerid]) ? (int) $bylearner[$learnerid]->userid : 0;
+
+            // Store the roster metadata.
+            $row = $bylearner[$learnerid] ?? (object) [
+                'sectionid' => $sectionid,
+                'learnerid' => $learnerid,
+                'timecreated' => $now,
+            ];
+            $row->status = self::str($status, 30);
+            $row->enrollment_start_date = $start;
+            $row->enrollment_end_date = $end;
+            $row->userid = $userid;
+            $row->courseid = $courseid;
+            $row->timestart = $timestart;
+            $row->timeend = $timeend;
+            $row->timemodified = $now;
+
+            if (!$userid) {
+                $row->moodlestatus = 'skipped';
+                $row->timeprocessed = $now;
+                $this->report->inc('skipped');
+            } else if ($status !== self::STATUS_ENROLLED && $status !== self::STATUS_UNENROLLED) {
+                $row->moodlestatus = 'skipped';
+                $row->timeprocessed = $now;
+                $this->report->error("Section $sectionid learner $learnerid: unknown roster status '$status'.");
+                $this->report->inc('skipped');
+            }
+
+            $row->moodlestatus = $row->moodlestatus ?? '';
+            $row->timeprocessed = $row->timeprocessed ?? 0;
+            $row = $this->save_enrollment($row);
+
+            if ($userid && ($status === self::STATUS_ENROLLED || $status === self::STATUS_UNENROLLED)) {
+                $this->want($wanted, $userid, $status === self::STATUS_ENROLLED, $timestart, $timeend, $groupid, (int) $row->id);
+            }
+
+            // When the learner now belongs to a different Moodle user, the old user no longer has a claim on this section.
+            if ($userid && $prevuserid && $prevuserid !== $userid) {
+                $this->report->log("  Learner $learnerid moved from user $prevuserid to $userid; removing $prevuserid from section $sectionid.");
+                $this->want($wanted, $prevuserid, false, 0, 0, $groupid, 0);
+            }
+        }
+
+        // Handle learners who are no longer on the roster at all.
+        if (!empty($this->config->missingasunenrolled)) {
+            $gone = array_diff_key($bylearner, $seen);
+
+            // An empty roster with stored rows looks like an API problem rather than a mass drop, so leave it alone.
+            if (!$roster && $gone) {
+                $this->report->error("Section $sectionid returned an empty roster; not treating "
+                    . count($gone) . ' previous learners as missing.');
+                return;
+            }
+
+            foreach ($gone as $row) {
+                if ($row->status === self::STATUS_MISSING) {
+                    continue;
+                }
+                $row->status = self::STATUS_MISSING;
+                $row->timemodified = $now;
+                $DB->update_record(self::T_ENROLLMENTS, $row);
+                $this->report->log("  Learner {$row->learnerid} no longer on section $sectionid roster.");
+
+                if ($row->userid) {
+                    $this->want($wanted, (int) $row->userid, false, 0, 0, $groupid, (int) $row->id);
+                }
+            }
+        }
+    }
+
+    /**
+     * Inserts or updates an enrollment metadata row.
+     *
+     * @param \stdClass $row The row to save.
+     * @return \stdClass The saved row, including its id.
+     */
+    private function save_enrollment(\stdClass $row): \stdClass {
+        global $DB;
+
+        if (!empty($row->id)) {
+            $DB->update_record(self::T_ENROLLMENTS, $row);
+        } else {
+            $row->id = $DB->insert_record(self::T_ENROLLMENTS, $row);
+        }
+
+        return $row;
+    }
+
+    /**
+     * Adds one roster row to the per-user plan for a course.
+     *
+     * An enrolled row takes priority over unenrolled rows. The dates widen to the earliest start
+     * and the latest end, where an end of 0 means the enrolment does not end.
+     *
+     * @param array $wanted The plan for the course, keyed by user id.
+     * @param int $userid The Moodle user id.
+     * @param bool $active True when the row says the learner is enrolled.
+     * @param int $timestart The row's start time.
+     * @param int $timeend The row's end time, or 0 for no end.
+     * @param int $groupid The section's group id, or 0 when there is no group.
+     * @param int $rowid The enrollment row id, or 0 when no row should be updated.
+     */
+    private function want(array &$wanted, int $userid, bool $active, int $timestart, int $timeend, int $groupid, int $rowid): void {
+        $w = $wanted[$userid] ?? [
+            'active' => false,
+            'start' => null,
+            'end' => null,
+            'groupsin' => [],
+            'groupsout' => [],
+            'rows' => [],
+        ];
+
+        if ($rowid) {
+            $w['rows'][] = $rowid;
+        }
+
+        if ($active) {
+            $w['active'] = true;
+            $w['start'] = $w['start'] === null ? $timestart : min($w['start'], $timestart);
+            if ($w['end'] === null) {
+                $w['end'] = $timeend;
+            } else if ($w['end'] === 0 || $timeend === 0) {
+                $w['end'] = 0;
+            } else {
+                $w['end'] = max($w['end'], $timeend);
+            }
+            if ($groupid) {
+                $w['groupsin'][$groupid] = $groupid;
+            }
+        } else if ($groupid) {
+            $w['groupsout'][$groupid] = $groupid;
+        }
+
+        $wanted[$userid] = $w;
+    }
+
+    /**
+     * Updates Moodle enrolments and group memberships to match the plan.
+     *
+     * @param \stdClass $instance The enrol instance.
+     * @param array $wanted The plan for the course, as built by want().
+     */
+    private function apply(\stdClass $instance, array $wanted): void {
+        global $DB;
+
+        $roleid = (int) ($this->config->roleid ?? 0);
+        $action = (int) ($this->config->unenrolaction ?? ENROL_EXT_REMOVED_SUSPEND);
+        $context = \context_course::instance($instance->courseid);
+        $now = time();
+
+        foreach ($wanted as $userid => $w) {
+            $outcome = '';
+
+            try {
+                $ue = $DB->get_record('user_enrolments', ['enrolid' => $instance->id, 'userid' => $userid]);
+
+                if ($w['active']) {
+                    $start = (int) ($w['start'] ?? 0);
+                    $end = (int) ($w['end'] ?? 0);
+
+                    // Only change the enrolment when something is different.
+                    $unchanged = $ue
+                        && (int) $ue->status === ENROL_USER_ACTIVE
+                        && (int) $ue->timestart === $start
+                        && (int) $ue->timeend === $end
+                        && (!$roleid || user_has_role_assignment($userid, $roleid, $context->id));
+
+                    if (!$unchanged) {
+                        $this->plugin->enrol_user($instance, $userid, $roleid ?: null, $start, $end, ENROL_USER_ACTIVE);
+                        $this->report->inc('enrolled');
+                    }
+
+                    foreach ($w['groupsin'] as $groupid) {
+                        if (!groups_is_member($groupid, $userid)) {
+                            groups_add_member($groupid, $userid, 'enrol_oce', $instance->id);
+                        }
+                    }
+                    foreach (array_diff_key($w['groupsout'], $w['groupsin']) as $groupid) {
+                        $this->remove_from_group($groupid, $userid, $action);
+                    }
+
+                    $outcome = 'enrolled';
+                } else if (!$ue) {
+                    // There is no enrolment to remove.
+                    $outcome = 'unenrolled';
+                } else {
+                    $outcome = $this->remove($instance, $ue, $action, $context);
+                    foreach ($w['groupsout'] as $groupid) {
+                        $this->remove_from_group($groupid, $userid, $action);
+                    }
+                }
+            } catch (\Throwable $e) {
+                $this->report->error("User $userid in course {$instance->courseid}: " . $e->getMessage());
+                $outcome = 'error';
+            }
+
+            // Record the outcome on every roster row for this user.
+            if (!$w['rows']) {
+                continue;
+            }
+            [$insql, $params] = $DB->get_in_or_equal($w['rows'], SQL_PARAMS_NAMED);
+            $DB->execute("UPDATE {" . self::T_ENROLLMENTS . "}
+                             SET moodlestatus = :outcome, timeprocessed = :now
+                           WHERE id $insql",
+                $params + ['outcome' => $outcome, 'now' => $now]);
+        }
+    }
+
+    /**
+     * Applies the configured unenrol action to one user enrolment.
+     *
+     * @param \stdClass $instance The enrol instance.
+     * @param \stdClass $ue The user enrolment.
+     * @param int $action One of the ENROL_EXT_REMOVED_* constants.
+     * @param \context_course $context The course context.
+     * @return string The outcome to record in the metadata.
+     */
+    private function remove(\stdClass $instance, \stdClass $ue, int $action, \context_course $context): string {
+        $userid = (int) $ue->userid;
+
+        switch ($action) {
+            case ENROL_EXT_REMOVED_UNENROL:
+                $this->plugin->unenrol_user($instance, $userid);
+                $this->report->inc('unenrolled');
+                return 'unenrolled';
+
+            case ENROL_EXT_REMOVED_SUSPENDNOROLES:
+                if ((int) $ue->status !== ENROL_USER_SUSPENDED) {
+                    $this->plugin->update_user_enrol($instance, $userid, ENROL_USER_SUSPENDED);
+                    $this->report->inc('suspended');
+                }
+                role_unassign_all([
+                    'userid' => $userid,
+                    'contextid' => $context->id,
+                    'component' => 'enrol_oce',
+                    'itemid' => $instance->id,
+                ]);
+                return 'suspended';
+
+            case ENROL_EXT_REMOVED_KEEP:
+                $this->report->inc('kept');
+                return 'kept';
+
+            case ENROL_EXT_REMOVED_SUSPEND:
+            default:
+                if ((int) $ue->status !== ENROL_USER_SUSPENDED) {
+                    $this->plugin->update_user_enrol($instance, $userid, ENROL_USER_SUSPENDED);
+                    $this->report->inc('suspended');
+                }
+                return 'suspended';
+        }
+    }
+
+    /**
+     * Removes a user from a section group unless the unenrol action is set to keep.
+     *
+     * @param int $groupid The group id.
+     * @param int $userid The user id.
+     * @param int $action One of the ENROL_EXT_REMOVED_* constants.
+     */
+    private function remove_from_group(int $groupid, int $userid, int $action): void {
+        if ($action === ENROL_EXT_REMOVED_KEEP) {
+            return;
+        }
+        if (groups_is_member($groupid, $userid)) {
+            groups_remove_member($groupid, $userid);
+        }
+    }
+
+    /** @var array<string,string> The Moodle user fields kept in step with learner fields, keyed by learner field. */
+    private const SYNCED_FIELDS = [
+        'first_name' => 'firstname',
+        'last_name' => 'lastname',
+        'email' => 'email',
+        'universal_id' => 'idnumber',
+    ];
+
+    /**
+     * Finds the Moodle user for a learner and pushes any changed details to that user.
+     *
+     * When "Refresh learner details" is on, every learner is fetched once per run. When it is off,
+     * a learner who is already linked to a live user is used without calling the API. A learner who
+     * is not in the metadata is always fetched.
+     *
+     * @param string $learnerid The learner UUID.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @return int The Moodle user id, or 0 when the learner cannot be resolved.
+     */
+    private function resolve_user(string $learnerid, int $sectionid): int {
+        global $DB;
+
+        if (array_key_exists($learnerid, $this->usercache)) {
+            return $this->usercache[$learnerid];
+        }
+
+        $rec = $DB->get_record(self::T_LEARNERS, ['learnerid' => $learnerid]) ?: null;
+        $refresh = !empty($this->config->refreshlearners);
+        $linkedlive = $rec && $rec->userid && $DB->record_exists('user', ['id' => $rec->userid, 'deleted' => 0]);
+
+        // When refreshing is off, a known and linked learner skips the API entirely.
+        if (!$refresh && $linkedlive) {
+            return $this->usercache[$learnerid] = (int) $rec->userid;
+        }
+
+        // Fetch new learners always and known learners only when refreshing, otherwise re-match from the stored details.
+        $fresh = null;
+        if (!$rec || $refresh) {
+            $fetchfailed = false;
+            try {
+                $fresh = $this->api()->get_learner($learnerid);
+                $this->report->inc('learnerslookedup');
+            } catch (\Throwable $e) {
+                $fetchfailed = true;
+                $this->report->error("Learner $learnerid lookup failed: " . $e->getMessage());
+
+                // There is nothing stored to fall back on, so skip caching and let a later section retry.
+                if (!$rec) {
+                    return 0;
+                }
+            }
+
+            if (!$fresh && !$fetchfailed) {
+                if (!$rec) {
+                    $this->report->error("Learner $learnerid not found at the learner endpoint (section $sectionid).");
+                    return $this->usercache[$learnerid] = 0;
+                }
+                $this->report->error("Learner $learnerid no longer found at the learner endpoint; using stored details.");
+            }
+        }
+
+        // Store and match a new learner, who has no earlier values to compare against.
+        if (!$rec) {
+            $rec = $this->insert_learner($learnerid, $fresh);
+            return $this->usercache[$learnerid] = $this->match_or_create($rec, null, $sectionid);
+        }
+
+        // Keep the values from the last run for a known learner, then apply the fresh values.
+        $old = clone $rec;
+        if ($fresh) {
+            $this->apply_learner_fields($rec, $fresh);
+        }
+
+        $userid = $this->match_or_create($rec, $old, $sectionid);
+
+        return $this->usercache[$learnerid] = $userid;
+    }
+
+    /**
+     * Copies a learner's values from the API onto a learner record in memory.
+     *
+     * @param \stdClass $rec The learner record.
+     * @param \stdClass $l The learner from the API.
+     */
+    private function apply_learner_fields(\stdClass $rec, \stdClass $l): void {
+        $rec->student_number = self::str($l->student_number ?? '', 100);
+        $rec->universal_id = self::str($l->universal_id ?? '', 100);
+        $rec->lsu_id = self::str($l->lsu_id ?? '', 100);
+        $rec->email = self::str($l->email ?? '', 255);
+        $rec->first_name = self::str($l->first_name ?? '', 255);
+        $rec->last_name = self::str($l->last_name ?? '', 255);
+    }
+
+    /**
+     * Stores a new learner from the API.
+     *
+     * @param string $learnerid The learner UUID.
+     * @param \stdClass $l The learner from the API.
+     * @return \stdClass The stored learner record.
+     */
+    private function insert_learner(string $learnerid, \stdClass $l): \stdClass {
+        global $DB;
+
+        $now = time();
+        $rec = (object) [
+            'learnerid' => $learnerid,
+            'userid' => 0,
+            'matchstatus' => '',
+            'timecreated' => $now,
+            'timemodified' => $now,
+        ];
+        $this->apply_learner_fields($rec, $l);
+
+        try {
+            $rec->id = $DB->insert_record(self::T_LEARNERS, $rec);
+        } catch (\dml_write_exception $e) {
+            // Another process stored this learner first, so use that record.
+            $rec = $DB->get_record(self::T_LEARNERS, ['learnerid' => $learnerid], '*', MUST_EXIST);
+        }
+
+        return $rec;
+    }
+
+    /**
+     * Chooses the Moodle user for a learner, creates one, or reports a duplicate.
+     *
+     * The user is chosen with the learner's current values, in this order:
+     *  1. If the universal id changed since the last run and both the username and the email match one
+     *     user, that user is chosen because the id was corrected.
+     *  2. If exactly one user has the universal id as their ID number, that user is chosen, even when
+     *     the email or username matches someone else.
+     *  3. If the learner is already linked to a live user, that user is chosen.
+     *  4. If exactly one user has the email as their username or email, that user is chosen.
+     *  5. If nothing matches, a new user is created.
+     *
+     * When several users match at step 2 or step 4, or the chosen user is already linked to another
+     * learner, the learner is logged, reported as a duplicate, and skipped. Changed details are then
+     * pushed to the chosen user.
+     *
+     * @param \stdClass $rec The learner record with its current values, which is saved here.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @return int The user id, or 0 when no user was chosen.
+     */
+    private function match_or_create(\stdClass $rec, ?\stdClass $old, int $sectionid): int {
+        global $DB, $CFG;
+
+        $email = trim((string) $rec->email);
+        $username = \core_text::strtolower($email);
+        $universalid = trim((string) $rec->universal_id);
+        $oldid = $old ? trim((string) $old->universal_id) : '';
+        $idchanged = $oldid !== '' && $universalid !== '' && $oldid !== $universalid;
+
+        if ($email === '' && $universalid === '') {
+            $this->fail_learner($rec, $old, 'invalid');
+            $this->report->error("Learner {$rec->learnerid} has no email or universal id.");
+            return 0;
+        }
+
+        $fields = 'id, username, email, idnumber, firstname, lastname, auth, suspended';
+        $base = 'deleted = 0 AND mnethostid = :mnethostid';
+        $params = ['mnethostid' => $CFG->mnet_localhost_id];
+
+        // Find the users who hold the universal id.
+        $byid = [];
+        if ($universalid !== '') {
+            $byid = $DB->get_records_select('user', "$base AND idnumber = :idnumber",
+                $params + ['idnumber' => $universalid], 'id', $fields);
+        }
+
+        // Find the users matching on username or email, and note those that match on both.
+        $byother = [];
+        $strong = [];
+        if ($email !== '') {
+            $byother = $DB->get_records_select('user',
+                "$base AND (username = :username OR " . $DB->sql_equal('email', ':email', false) . ')',
+                $params + ['username' => $username, 'email' => $email], 'id', $fields);
+            foreach ($byother as $u) {
+                if ($u->username === $username && \core_text::strtolower($u->email) === $username) {
+                    $strong[$u->id] = $u;
+                }
+            }
+        }
+
+        // Find the user this learner is already linked to, if that user still exists.
+        $linked = null;
+        if (!empty($rec->userid)) {
+            $linked = $DB->get_record('user', ['id' => $rec->userid, 'deleted' => 0], $fields) ?: null;
+        }
+
+        // Choose a user using steps 1 to 4.
+        $target = null;
+        $how = '';
+        if ($idchanged && count($strong) === 1) {
+            $target = reset($strong);
+            $how = "universal id changed ($oldid -> $universalid) and username and email match";
+        } else if (count($byid) > 1) {
+            $this->fail_learner($rec, $old, 'duplicate');
+            $this->report->duplicate($rec, $byid, $sectionid,
+                'universal id ' . $universalid . ' is on ' . count($byid) . ' Moodle users');
+            return 0;
+        } else if (count($byid) === 1) {
+            $target = reset($byid);
+            $how = 'idnumber';
+        } else if ($linked) {
+            $target = $linked;
+            $how = 'existing link';
+        } else if (count($byother) > 1) {
+            $this->fail_learner($rec, $old, 'duplicate');
+            $this->report->duplicate($rec, $byother, $sectionid, 'matches ' . count($byother) . ' Moodle users');
+            return 0;
+        } else if (count($byother) === 1) {
+            $target = reset($byother);
+            $how = 'username/email';
+        }
+
+        // Create a user when nothing matched, which is step 5.
+        if (!$target) {
+            return $this->create_user($rec, $old, $sectionid);
+        }
+
+        // A user may only belong to one learner.
+        $other = $DB->get_record_select(self::T_LEARNERS,
+            'userid = :userid AND learnerid <> :learnerid',
+            ['userid' => $target->id, 'learnerid' => $rec->learnerid], 'id, learnerid', IGNORE_MULTIPLE);
+        if ($other) {
+            $this->fail_learner($rec, $old, 'duplicate');
+            $this->report->duplicate($rec, [$target], $sectionid,
+                "Moodle user {$target->id} (matched by $how) is already linked to learner {$other->learnerid}");
+            return 0;
+        }
+
+        // Report a change of user.
+        $relinked = $linked && (int) $linked->id !== (int) $target->id;
+        if ($relinked) {
+            $this->report->warning("Learner {$rec->learnerid} moved from Moodle user {$linked->id} "
+                . "({$linked->username}) to user {$target->id} ({$target->username}): $how.");
+        }
+
+        // Push changed details, which only happens when a value changed since the last run.
+        $skipped = $old ? $this->update_user($target, $rec, $old) : [];
+
+        $status = (!$relinked && $linked && $rec->matchstatus) ? $rec->matchstatus : 'matched';
+        if (!$linked || $relinked) {
+            $this->report->inc('usersmatched');
+        }
+
+        // Keep the old value of any change that was not applied, so it is retried and reported on the next run.
+        $save = clone $rec;
+        foreach ($skipped as $field) {
+            $save->$field = $old->$field;
+        }
+        $this->set_learner($save, (int) $target->id, $status);
+        $rec->userid = $save->userid;
+        $rec->matchstatus = $status;
+
+        return (int) $target->id;
+    }
+
+    /**
+     * Pushes learner fields that changed since the last run onto a Moodle user.
+     *
+     * The first name and last name are updated whenever they change. The email is updated when it
+     * changes and is valid, unless another user already has it. The username follows the email only
+     * when it currently equals the user's email and no other user has the new username. The ID number
+     * is updated when the universal id changes, unless another user already has it. Any change that
+     * is skipped is listed in the report email.
+     *
+     * @param \stdClass $user The target user, with id, username, email, idnumber, firstname and lastname.
+     * @param \stdClass $rec The learner record with its current values.
+     * @param \stdClass $old The learner record as last stored.
+     * @return string[] The learner fields whose changes could not be applied.
+     */
+    private function update_user(\stdClass $user, \stdClass $rec, \stdClass $old): array {
+        global $DB, $CFG;
+
+        $changes = [];
+        $skipped = [];
+        $who = "user {$user->id} ({$user->username}), learner {$rec->learnerid}";
+        $base = 'deleted = 0 AND mnethostid = :mnethostid AND id <> :id';
+        $params = ['mnethostid' => $CFG->mnet_localhost_id, 'id' => $user->id];
+
+        foreach (self::SYNCED_FIELDS as $lfield => $ufield) {
+            $new = trim((string) $rec->$lfield);
+            $was = trim((string) $old->$lfield);
+
+            // Only push fields that changed at the source, and never set a field to blank.
+            if ($new === $was || $new === '' || $new === (string) $user->$ufield) {
+                continue;
+            }
+
+            if ($ufield === 'email') {
+                if (!validate_email($new)) {
+                    $this->report->warning("$who: new email '$new' is not valid; not updated.");
+                    $skipped[] = $lfield;
+                    continue;
+                }
+                if ($DB->record_exists_select('user', "$base AND " . $DB->sql_equal('email', ':email', false),
+                        $params + ['email' => $new])) {
+                    $this->report->warning("$who: new email '$new' already belongs to another user; not updated.");
+                    $skipped[] = $lfield;
+                    continue;
+                }
+
+                // The username only follows the email for accounts whose username is their email.
+                $newusername = \core_text::strtolower($new);
+                if ($user->username === \core_text::strtolower((string) $user->email) && $user->username !== $newusername) {
+                    if (\core_user::clean_field($newusername, 'username') !== $newusername) {
+                        $this->report->warning("$who: '$newusername' is not a valid username; username not updated.");
+                    } else if ($DB->record_exists_select('user', "$base AND username = :username",
+                            $params + ['username' => $newusername])) {
+                        $this->report->warning("$who: username '$newusername' already exists; username not updated.");
+                    } else {
+                        $changes['username'] = $newusername;
+                    }
+                }
+            }
+
+            if ($ufield === 'idnumber' && $DB->record_exists_select('user', "$base AND idnumber = :idnumber",
+                    $params + ['idnumber' => $new])) {
+                $this->report->warning("$who: idnumber '$new' already belongs to another user; not updated.");
+                $skipped[] = $lfield;
+                continue;
+            }
+
+            $changes[$ufield] = $new;
+        }
+
+        if (!$changes) {
+            return $skipped;
+        }
+
+        $update = (object) (['id' => $user->id] + $changes);
+
+        try {
+            // Moodle 5.3 moved user_update_user() to \core\user::update_user().
+            if (method_exists(\core\user::class, 'update_user')) {
+                \core\user::update_user($update, false, true);
+            } else {
+                user_update_user($update, false, true);
+            }
+        } catch (\Throwable $e) {
+            $this->report->error("$who: update failed: " . $e->getMessage());
+            return array_keys(self::SYNCED_FIELDS);
+        }
+
+        foreach ($changes as $field => $value) {
+            $user->$field = $value;
+        }
+
+        $list = implode(', ', array_map(fn($f, $v) => "$f=$v", array_keys($changes), $changes));
+        $this->report->log("  Updated $who: $list.");
+        $this->report->inc('usersupdated');
+
+        return $skipped;
+    }
+
+    /**
+     * Creates a Moodle user for a learner.
+     *
+     * @param \stdClass $rec The learner record.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @return int The new user id, or 0 when the user could not be created.
+     */
+    private function create_user(\stdClass $rec, ?\stdClass $old, int $sectionid): int {
+        global $CFG;
+
+        $email = trim((string) $rec->email);
+        $username = \core_text::strtolower($email);
+
+        if ($email === '' || !validate_email($email)) {
+            $this->fail_learner($rec, $old, 'invalid');
+            $this->report->error("Learner {$rec->learnerid}: cannot create a user without a valid email ('$email').");
+            return 0;
+        }
+
+        if (\core_user::clean_field($username, 'username') !== $username) {
+            $this->fail_learner($rec, $old, 'invalid');
+            $this->report->error("Learner {$rec->learnerid}: '$username' is not a valid Moodle username.");
+            return 0;
+        }
+
+        $auth = (string) ($this->config->auth ?? 'manual');
+        if (!is_enabled_auth($auth)) {
+            $auth = 'manual';
+        }
+
+        $user = (object) [
+            'auth' => $auth,
+            'confirmed' => 1,
+            'mnethostid' => $CFG->mnet_localhost_id,
+            'username' => $username,
+            'email' => $email,
+            'firstname' => (string) $rec->first_name,
+            'lastname' => (string) $rec->last_name,
+            'idnumber' => trim((string) $rec->universal_id),
+            'lang' => $CFG->lang,
+        ];
+
+        try {
+            // Moodle 5.3 moved user_create_user() to \core\user::create_user().
+            $userid = method_exists(\core\user::class, 'create_user')
+                ? (int) \core\user::create_user($user, false, true)
+                : (int) user_create_user($user, false, true);
+        } catch (\Throwable $e) {
+            $this->fail_learner($rec, $old, 'invalid');
+            $this->report->error("Learner {$rec->learnerid}: could not create user '$username': " . $e->getMessage());
+            return 0;
+        }
+
+        $this->set_learner($rec, $userid, 'created');
+        $this->report->inc('userscreated');
+        $this->report->log("  Created user $userid ($username) for learner {$rec->learnerid}.");
+
+        return $userid;
+    }
+
+    /**
+     * Saves a learner's user mapping and current values.
+     *
+     * @param \stdClass $rec The learner record.
+     * @param int $userid The user id, or 0 when the learner has no user.
+     * @param string $status The match status.
+     */
+    private function set_learner(\stdClass $rec, int $userid, string $status): void {
+        global $DB;
+
+        $rec->userid = $userid;
+        $rec->matchstatus = $status;
+        $rec->timemodified = time();
+        $DB->update_record(self::T_LEARNERS, $rec);
+    }
+
+    /**
+     * Records that a learner could not be resolved.
+     *
+     * The previously stored user details are kept, so the change is still detected and pushed on the
+     * run that resolves the learner.
+     *
+     * @param \stdClass $rec The learner record with its current values.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param string $status The match status.
+     */
+    private function fail_learner(\stdClass $rec, ?\stdClass $old, string $status): void {
+        $save = clone $rec;
+        if ($old) {
+            foreach (array_keys(self::SYNCED_FIELDS) as $field) {
+                $save->$field = $old->$field;
+            }
+        }
+        $this->set_learner($save, 0, $status);
+        $rec->userid = 0;
+        $rec->matchstatus = $status;
+    }
+
+    /**
+     * Extracts a YYYY-MM-DD date from an API value.
+     *
+     * @param mixed $value The value from the API.
+     * @return string|null The date, or null when the value is not a date.
+     */
+    public static function date_or_null(mixed $value): ?string {
+        if (!is_string($value) || !preg_match('/^(\d{4}-\d{2}-\d{2})/', trim($value), $m)) {
+            return null;
+        }
+        return $m[1];
+    }
+
+    /**
+     * Converts a YYYY-MM-DD date into a timestamp in the server timezone.
+     *
+     * @param string $date The date.
+     * @param bool $endofday True for 23:59:59 on that day, or false for 00:00:00.
+     * @return int The timestamp, or 0 when the date is not valid.
+     */
+    public static function date_to_ts(string $date, bool $endofday): int {
+        $tz = \core_date::get_server_timezone_object();
+        $dt = \DateTimeImmutable::createFromFormat('!Y-m-d', $date, $tz);
+        if (!$dt) {
+            return 0;
+        }
+        if ($endofday) {
+            $dt = $dt->setTime(23, 59, 59);
+        }
+        return $dt->getTimestamp();
+    }
+
+    /**
+     * Converts a value to a trimmed string and cuts it to a column's length.
+     *
+     * @param mixed $value The value.
+     * @param int $len The maximum length.
+     * @return string The string.
+     */
+    private static function str(mixed $value, int $len): string {
+        if (is_array($value) || is_object($value)) {
+            $value = json_encode($value);
+        }
+        return \core_text::substr(trim((string) $value), 0, $len);
+    }
+}

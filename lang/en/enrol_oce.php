@@ -1,0 +1,141 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+/**
+ * Defines the English strings for the OCE enrollment plugin.
+ *
+ * @package    enrol_oce
+ * @copyright  2026 onwards LSU Online & Continuing Education
+ * @author     Robert Russo
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ */
+
+defined('MOODLE_INTERNAL') || die();
+
+$string['pluginname'] = 'OCE enrollment';
+$string['pluginname_desc'] = 'Creates courses and users and enrolls learners from the LSU Online & Continuing Education Moodle web service.';
+
+// These strings name the capabilities.
+$string['oce:reprocess'] = 'Reprocess OCE enrollment for a course';
+$string['oce:config'] = 'Configure OCE enrol instances';
+$string['oce:manage'] = 'Manage OCE user enrolments';
+$string['oce:unenrol'] = 'Unenrol users from OCE enrolment';
+
+// These strings are for the web service settings.
+$string['apiheading'] = 'Web service';
+$string['apiheading_desc'] = 'Endpoint paths are relative to the base URL. Use {sectionid} and {learnerid} as placeholders.';
+$string['baseurl'] = 'Base URL';
+$string['baseurl_desc'] = 'For example https://lsuoce-api-test.fly.dev/api/moodle/v1/';
+$string['token'] = 'Bearer token';
+$string['token_desc'] = 'Sent as "Authorization: Bearer &lt;token&gt;" with every request.';
+$string['sectionsendpoint'] = 'Sections endpoint';
+$string['sectionsendpoint_desc'] = 'Lists every section.';
+$string['rosterendpoint'] = 'Roster endpoint';
+$string['rosterendpoint_desc'] = 'Lists a section\'s enrollments. {sectionid} is the section\'s id.';
+$string['learnerendpoint'] = 'Learner endpoint';
+$string['learnerendpoint_desc'] = 'Returns one learner. {learnerid} is the roster entry\'s id.';
+$string['timeout'] = 'Request timeout (seconds)';
+$string['timeout_desc'] = 'Per request. Failed requests (network, HTTP 429 or 5xx) are retried twice.';
+
+// These strings are for the course settings.
+$string['courseheading'] = 'Courses';
+$string['courseheading_desc'] = 'Each section is mapped to a Moodle course with the templated idnumber or, failing that, shortname. If neither exists the course is created. Sections whose templates produce the same shortname share one course.';
+$string['createcourses'] = 'Create missing courses';
+$string['createcourses_desc'] = 'If off, sections without a matching course are skipped.';
+$string['category'] = 'Category for new courses';
+$string['category_desc'] = '';
+$string['shortnametemplate'] = 'Course short name';
+$string['fullnametemplate'] = 'Course full name';
+$string['idnumbertemplate'] = 'Course ID number';
+$string['idnumbertemplate_desc'] = 'Checked first when looking for a course. Placeholders: {id}, {course_code}, {code}, {section_number}, {title}, {status}, {start_date}, {end_date}, {grading_scheme}.';
+$string['template_desc'] = 'Placeholders: {id}, {course_code}, {code}, {section_number}, {title}, {status}, {start_date}, {end_date}, {grading_scheme}.';
+$string['coursevisible'] = 'New courses visible';
+$string['coursevisible_desc'] = 'If off, new courses are hidden from students until faculty show them.';
+$string['activestatuses'] = 'Section statuses to enroll';
+$string['activestatuses_desc'] = 'Comma-separated. Rosters are only fetched for sections with one of these statuses.';
+$string['creategroups'] = 'Create a group per section';
+$string['creategroups_desc'] = 'Useful when several sections share a course.';
+$string['grouptemplate'] = 'Group name';
+
+// These strings are for the enrollment settings.
+$string['enrolheading'] = 'Enrollment';
+$string['roleid'] = 'Learner role';
+$string['roleid_desc'] = 'Role given to enrolled learners.';
+$string['unenrolaction'] = 'When a learner is unenrolled';
+$string['unenrolaction_desc'] = 'What happens in Moodle when the roster says "unenrolled". Enrollment start and end dates from the roster are always applied to active enrollments.';
+$string['missingasunenrolled'] = 'Treat learners missing from the roster as unenrolled';
+$string['missingasunenrolled_desc'] = 'If a learner previously on a roster no longer appears, apply the unenrol action above. An entirely empty roster is never treated this way.';
+
+// These strings are for the user settings.
+$string['userheading'] = 'Users';
+$string['auth'] = 'Authentication for new users';
+$string['auth_desc'] = 'New users get username and email set to the learner\'s email and ID number set to the universal id.';
+$string['refreshlearners'] = 'Refresh learner details';
+$string['refreshlearners_desc'] = 'Fetch every learner from the learner endpoint once per run and push changed first name, last name, email (and username, for accounts whose username is their email) and universal id (ID number) to the Moodle user. If off, learners already linked to a Moodle user are not looked up again and their details are not updated.';
+
+// These strings are for the notification settings.
+$string['notifyheading'] = 'Notifications';
+$string['contacts'] = 'Report recipients';
+$string['contacts_desc'] = 'Comma-separated usernames emailed a list of duplicate users, skipped user updates, relinked learners and errors after each run that has any. Empty means all site admins.';
+
+// These strings are for the scheduled task and the status section.
+$string['task_fullsync'] = 'OCE enrollment: full sync';
+$string['statusheading'] = 'Status';
+$string['statusheading_desc'] = '<p>Syncing runs only from the scheduled task {$a} (every 2 hours by default; change the schedule there). It does nothing until this plugin is enabled under Manage enrol plugins and the base URL and token below are filled in. Faculty can reprocess a single course from its Participants page.</p>';
+$string['laststatus'] = 'Last full sync: {$a}';
+$string['laststatusnever'] = '<p>No full sync has run yet.</p>';
+
+// These strings are for the reprocess page.
+$string['reprocess'] = 'Reprocess OCE enrollment';
+$string['reprocess_desc'] = 'Fetch the current roster for each section above and update enrollments in this course. This can take a minute for large sections.';
+$string['reprocessnow'] = 'Reprocess enrollment';
+$string['reprocessdone'] = 'Done in {$a->elapsed}s: {$a->enrolled} enrolled or updated, {$a->removed} removed or suspended, {$a->created} new users.';
+$string['reprocessduplicates'] = '{$a} learner(s) matched more than one Moodle account and were skipped. Site administrators have been emailed the details.';
+$string['reprocesserrors'] = '{$a} error(s) occurred. Site administrators have been emailed the details.';
+$string['nosections'] = 'No OCE sections are mapped to this course.';
+$string['section'] = 'Section';
+$string['sectiontitle'] = 'Title';
+$string['dates'] = 'Dates';
+$string['rosteractive'] = 'Enrolled on roster';
+
+// These strings are for errors.
+$string['notconfigured'] = 'The OCE enrollment plugin needs a base URL and bearer token.';
+$string['apirequestfailed'] = 'Request to {$a->url} failed: {$a->detail}';
+$string['apibadjson'] = 'Invalid JSON from {$a}';
+$string['apibadresponse'] = 'Unexpected response: {$a}';
+$string['apitoomanypages'] = 'Too many pages following {$a}';
+$string['apiforeignnext'] = 'Refusing to follow a "next" link to another host: {$a}';
+$string['emptyshortname'] = 'Section {$a}: the short name template produced an empty short name.';
+
+// These strings describe the stored data for the privacy API.
+$string['privacy:metadata:enrol_oce_learners'] = 'Learner details received from the OCE web service and the Moodle user they map to.';
+$string['privacy:metadata:enrol_oce_learners:learnerid'] = 'The learner\'s id in the OCE system.';
+$string['privacy:metadata:enrol_oce_learners:userid'] = 'The Moodle user.';
+$string['privacy:metadata:enrol_oce_learners:student_number'] = 'Student number.';
+$string['privacy:metadata:enrol_oce_learners:universal_id'] = 'Universal id.';
+$string['privacy:metadata:enrol_oce_learners:lsu_id'] = 'LSU id.';
+$string['privacy:metadata:enrol_oce_learners:email'] = 'Email address.';
+$string['privacy:metadata:enrol_oce_learners:first_name'] = 'First name.';
+$string['privacy:metadata:enrol_oce_learners:last_name'] = 'Last name.';
+$string['privacy:metadata:enrol_oce_enrollments'] = 'Roster entries received from the OCE web service.';
+$string['privacy:metadata:enrol_oce_enrollments:sectionid'] = 'The section in the OCE system.';
+$string['privacy:metadata:enrol_oce_enrollments:learnerid'] = 'The learner\'s id in the OCE system.';
+$string['privacy:metadata:enrol_oce_enrollments:userid'] = 'The Moodle user.';
+$string['privacy:metadata:enrol_oce_enrollments:status'] = 'Roster status.';
+$string['privacy:metadata:enrol_oce_enrollments:enrollment_start_date'] = 'Enrollment start date.';
+$string['privacy:metadata:enrol_oce_enrollments:enrollment_end_date'] = 'Enrollment end date.';
+$string['privacy:metadata:oceapi'] = 'Learner ids are sent to the OCE web service to look up learner details.';
+$string['privacy:metadata:oceapi:learnerid'] = 'The learner\'s id in the OCE system.';
