@@ -115,7 +115,7 @@ $c = $report->counts;
         'removed' => $c['suspended'] + $c['unenrolled'],
         'userscreated' => $c['userscreated'],
         'duplicates' => count($report->duplicates),
-        'errors' => count($report->errors),
+        'errors' => $report->error_count(),
     ],
 ])->trigger();
 
@@ -129,8 +129,14 @@ $summary = get_string('reprocessdone', 'enrol_oce', (object) [
 $type = ($report->errors || $report->duplicates) ? 'warning' : 'success';
 echo $OUTPUT->notification($summary, $type);
 
-if ($report->duplicates) {
-    echo $OUTPUT->notification(get_string('reprocessduplicates', 'enrol_oce', count($report->duplicates)), 'warning');
+// Report unresolved duplicates as skipped and resolved ones as linked, since both were emailed to administrators.
+$unresolved = $report->unresolved();
+$resolved = count($report->duplicates) - $unresolved;
+if ($unresolved) {
+    echo $OUTPUT->notification(get_string('reprocessduplicates', 'enrol_oce', $unresolved), 'error');
+}
+if ($resolved) {
+    echo $OUTPUT->notification(get_string('reprocessduplicatesresolved', 'enrol_oce', $resolved), 'info');
 }
 
 if ($report->errors) {

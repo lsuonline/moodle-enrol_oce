@@ -46,6 +46,9 @@ class sync {
     /** @var string The status this plugin records for a learner who is no longer on the roster. */
     public const STATUS_MISSING = 'missing';
 
+    /** @var string The match status of a learner record that was merged into a newer record for the same person. */
+    public const MERGED = 'merged';
+
     /** @var string The name of the sections table. */
     private const T_SECTIONS = 'enrol_oce_sections';
 
@@ -786,6 +789,11 @@ class sync {
         $refresh = !empty($this->config->refreshlearners);
         $linkedlive = $rec && $rec->userid && $DB->record_exists('user', ['id' => $rec->userid, 'deleted' => 0]);
 
+        // A learner merged into a newer record keeps its user and never drives user updates, so the two records cannot disagree.
+        if ($linkedlive && $rec->matchstatus === self::MERGED) {
+            return $this->usercache[$learnerid] = (int) $rec->userid;
+        }
+
         // When refreshing is off, a known and linked learner skips the API entirely.
         if (!$refresh && $linkedlive) {
             return $this->usercache[$learnerid] = (int) $rec->userid;
@@ -889,11 +897,20 @@ class sync {
      *     the email or username matches someone else.
      *  3. If the learner is already linked to a live user, that user is chosen.
      *  4. If exactly one user has the email as their username or email, that user is chosen.
-     *  5. If nothing matches, a new user is created.
+     *  5. If nothing matches, a new user is created. A user is never created when one already matches.
      *
-     * When several users match at step 2 or step 4, or the chosen user is already linked to another
-     * learner, the learner is logged, reported as a duplicate, and skipped. Changed details are then
-     * pushed to the chosen user.
+     * A user matches a learner exactly when the user's ID number is the universal id and both the username
+     * and the email are the learner's email. When several users hold the universal id at step 2 and only one
+     * of them matches exactly, that user is chosen; otherwise, as at step 4, the learner is skipped and
+     * reported as a duplicate, with a match score for each user. When the chosen user is already linked to
+     * another learner, the two are treated as one person if the user matches this learner exactly, or if
+     * matcher::compare() scores the two learner records at or above the configured threshold with the
+     * universal id or LSU id matching exactly. The older record is then marked as merged and this learner is
+     * linked to the user; otherwise this learner is skipped. Every duplicate is reported with its resolution.
+     *
+     * A learner linked to a user for the first time brings the user's details in line with the learner's,
+     * apart from an ID number the user already has. After that, only values that changed since the last run
+     * are pushed to the user.
      *
      * @param \stdClass $rec The learner record with its current values, which is saved here.
      * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
@@ -953,10 +970,12 @@ class sync {
             $target = reset($strong);
             $how = "universal id changed ($oldid -> $universalid) and username and email match";
         } else if (count($byid) > 1) {
-            $this->fail_learner($rec, $old, 'duplicate');
-            $this->report->duplicate($rec, $byid, $sectionid,
+            $target = $this->pick_exact($rec, $old, $byid, $sectionid,
                 'universal id ' . $universalid . ' is on ' . count($byid) . ' Moodle users');
-            return 0;
+            if (!$target) {
+                return 0;
+            }
+            $how = 'exact ID number, email and username';
         } else if (count($byid) === 1) {
             $target = reset($byid);
             $how = 'idnumber';
@@ -964,9 +983,8 @@ class sync {
             $target = $linked;
             $how = 'existing link';
         } else if (count($byother) > 1) {
-            $this->fail_learner($rec, $old, 'duplicate');
-            $this->report->duplicate($rec, $byother, $sectionid, 'matches ' . count($byother) . ' Moodle users');
-            return 0;
+            return $this->report_ambiguous($rec, $old, $byother, $sectionid,
+                'email ' . $email . ' matches ' . count($byother) . ' Moodle users');
         } else if (count($byother) === 1) {
             $target = reset($byother);
             $how = 'username/email';
@@ -977,15 +995,14 @@ class sync {
             return $this->create_user($rec, $old, $sectionid);
         }
 
-        // A user may only belong to one learner.
+        // A user may only belong to one learner, unless the two learner records describe the same person.
         $other = $DB->get_record_select(self::T_LEARNERS,
-            'userid = :userid AND learnerid <> :learnerid',
-            ['userid' => $target->id, 'learnerid' => $rec->learnerid], 'id, learnerid', IGNORE_MULTIPLE);
+            'userid = :userid AND learnerid <> :learnerid AND matchstatus <> :merged',
+            ['userid' => $target->id, 'learnerid' => $rec->learnerid, 'merged' => self::MERGED], '*', IGNORE_MULTIPLE);
         if ($other) {
-            $this->fail_learner($rec, $old, 'duplicate');
-            $this->report->duplicate($rec, [$target], $sectionid,
-                "Moodle user {$target->id} (matched by $how) is already linked to learner {$other->learnerid}");
-            return 0;
+            if (!$this->merge_if_same_person($rec, $old, $other, $target, $how, $sectionid)) {
+                return 0;
+            }
         }
 
         // Report a change of user.
@@ -995,8 +1012,10 @@ class sync {
                 . "({$linked->username}) to user {$target->id} ({$target->username}): $how.");
         }
 
-        // Push changed details, which only happens when a value changed since the last run.
-        $skipped = $old ? $this->update_user($target, $rec, $old) : [];
+        // Bring a newly linked user in line with the learner, and otherwise push only values that changed since the last run.
+        $firstlink = !$linked || $relinked;
+        $before = $firstlink ? matcher::from_user($target) : $old;
+        $skipped = $this->update_user($target, $rec, $before, $firstlink);
 
         $status = (!$relinked && $linked && $rec->matchstatus) ? $rec->matchstatus : 'matched';
         if (!$linked || $relinked) {
@@ -1006,7 +1025,7 @@ class sync {
         // Keep the old value of any change that was not applied, so it is retried and reported on the next run.
         $save = clone $rec;
         foreach ($skipped as $field) {
-            $save->$field = $old->$field;
+            $save->$field = $before->$field;
         }
         $this->set_learner($save, (int) $target->id, $status);
         $rec->userid = $save->userid;
@@ -1016,7 +1035,132 @@ class sync {
     }
 
     /**
-     * Pushes learner fields that changed since the last run onto a Moodle user.
+     * Decides whether a learner and the other learner record already linked to its user are the same person.
+     *
+     * When they are, the other record is marked as merged and the duplicate is reported as resolved. When
+     * they are not, this learner is skipped and the duplicate is reported as unresolved, with what to do.
+     *
+     * @param \stdClass $rec The learner record with its current values.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param \stdClass $other The other learner record linked to the user.
+     * @param \stdClass $target The Moodle user.
+     * @param string $how How the user was matched, which is used in the report.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @return bool True when the records were merged and this learner should be linked to the user.
+     */
+    private function merge_if_same_person(\stdClass $rec, ?\stdClass $old, \stdClass $other, \stdClass $target,
+            string $how, int $sectionid): bool {
+        global $DB;
+
+        $threshold = (int) ($this->config->mergethreshold ?? 80);
+        $result = matcher::compare($rec, $other);
+        $score = matcher::describe($result) . ", threshold $threshold%";
+        $exact = self::is_exact_match($rec, $target);
+        $reason = "Moodle user {$target->id} ({$target->username}, matched by $how) is already linked to "
+            . "learner {$other->learnerid}";
+
+        // Merge the older record into this one when the user matches exactly, or the score and an exact id make them one person.
+        if ($exact || matcher::is_same_person($result, $threshold)) {
+            $why = $exact
+                ? 'This learner matches the Moodle user exactly on ID number, email and username'
+                : 'The two learner records describe the same person';
+            $DB->update_record(self::T_LEARNERS, (object) [
+                'id' => $other->id,
+                'matchstatus' => self::MERGED,
+                'timemodified' => time(),
+            ]);
+            $this->report->duplicate($rec, [$target], $sectionid, $reason, true,
+                "Resolved automatically. $why, so it is now linked to Moodle user {$target->id} and "
+                . "learner {$other->learnerid} is marked as merged into it.", $score);
+            return true;
+        }
+
+        // Say why the records were not merged and what an administrator can do.
+        if ($threshold <= 0) {
+            $why = 'Automatic merging is turned off.';
+        } else if (!$result->strong) {
+            $why = 'Neither the universal id nor the LSU id matches exactly.';
+        } else {
+            $why = "The match score is below the $threshold% threshold.";
+        }
+        $this->fail_learner($rec, $old, 'duplicate');
+        $this->report->duplicate($rec, [$target], $sectionid, $reason, false,
+            "Not resolved, and the learner was skipped. $why If they are the same person, set the matchstatus of "
+            . "learner {$other->learnerid} in enrol_oce_learners to 'merged' and the next sync links this learner. "
+            . "If they are different people, correct the email or ID number of Moodle user {$target->id}.", $score);
+        return false;
+    }
+
+    /**
+     * Chooses the one user, out of several holding the universal id, that matches the learner exactly.
+     *
+     * When exactly one user matches exactly, the learner is linked to it and the duplicate is reported as
+     * resolved. Otherwise the learner is skipped and reported with a match score for each user.
+     *
+     * @param \stdClass $rec The learner record with its current values.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param array $users The users holding the universal id.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @param string $reason Why the learner is ambiguous.
+     * @return \stdClass|null The chosen user, or null when no single user matches exactly.
+     */
+    private function pick_exact(\stdClass $rec, ?\stdClass $old, array $users, int $sectionid, string $reason): ?\stdClass {
+        $exact = array_filter($users, fn($user) => self::is_exact_match($rec, $user));
+        if (count($exact) !== 1) {
+            $this->report_ambiguous($rec, $old, $users, $sectionid, $reason);
+            return null;
+        }
+
+        $target = reset($exact);
+        $others = implode(', ', array_map(fn($user) => $user->id, array_diff_key($users, $exact)));
+        $this->report->duplicate($rec, $users, $sectionid, $reason, true,
+            "Resolved automatically. Only Moodle user {$target->id} matches this learner exactly on ID number, email "
+            . "and username, so the learner is linked to it. Correct the ID number of Moodle user(s) $others so this "
+            . 'is not reported again.');
+        return $target;
+    }
+
+    /**
+     * Checks whether a Moodle user matches a learner exactly on ID number, email and username.
+     *
+     * @param \stdClass $rec The learner record.
+     * @param \stdClass $user The user, with idnumber, email and username.
+     * @return bool True when the user's ID number is the universal id and its username and email are the learner's email.
+     */
+    private static function is_exact_match(\stdClass $rec, \stdClass $user): bool {
+        $universalid = trim((string) $rec->universal_id);
+        $email = \core_text::strtolower(trim((string) $rec->email));
+
+        return $universalid !== '' && $email !== ''
+            && (string) $user->idnumber === $universalid
+            && (string) $user->username === $email
+            && \core_text::strtolower((string) $user->email) === $email;
+    }
+
+    /**
+     * Skips a learner who matches several Moodle users and reports it with a match score for each user.
+     *
+     * @param \stdClass $rec The learner record with its current values.
+     * @param \stdClass|null $old The learner record as last stored, or null for a new learner.
+     * @param array $users The matching users.
+     * @param int $sectionid The section that needs the learner, which is used in the report.
+     * @param string $reason Why the learner is ambiguous.
+     * @return int Always 0, because no user was chosen.
+     */
+    private function report_ambiguous(\stdClass $rec, ?\stdClass $old, array $users, int $sectionid, string $reason): int {
+        foreach ($users as $user) {
+            $user->score = matcher::describe(matcher::compare($rec, matcher::from_user($user)));
+        }
+
+        $this->fail_learner($rec, $old, 'duplicate');
+        $this->report->duplicate($rec, $users, $sectionid, $reason, false,
+            'Not resolved, and the learner was skipped. Merge these Moodle accounts, or correct the email or ID number '
+            . 'of the ones that do not belong to this learner, and the next sync links the learner.');
+        return 0;
+    }
+
+    /**
+     * Pushes learner fields that changed since the last run onto a Moodle user, or every differing field on a first link.
      *
      * The first name and last name are updated whenever they change. The email is updated when it
      * changes and is valid, unless another user already has it. The username follows the email only
@@ -1026,10 +1170,11 @@ class sync {
      *
      * @param \stdClass $user The target user, with id, username, email, idnumber, firstname and lastname.
      * @param \stdClass $rec The learner record with its current values.
-     * @param \stdClass $old The learner record as last stored.
+     * @param \stdClass $old The learner record as last stored, or the user's current details on a first link.
+     * @param bool $firstlink True when the learner is being linked to this user for the first time.
      * @return string[] The learner fields whose changes could not be applied.
      */
-    private function update_user(\stdClass $user, \stdClass $rec, \stdClass $old): array {
+    private function update_user(\stdClass $user, \stdClass $rec, \stdClass $old, bool $firstlink = false): array {
         global $DB, $CFG;
 
         $changes = [];
@@ -1072,6 +1217,13 @@ class sync {
                         $changes['username'] = $newusername;
                     }
                 }
+            }
+
+            // On a first link, keep an ID number the user already has, because another system may rely on it.
+            if ($firstlink && $ufield === 'idnumber' && trim((string) $user->idnumber) !== '') {
+                $this->report->warning("$who: has ID number '{$user->idnumber}', but the learner's universal id is '$new'; "
+                    . 'not changed.');
+                continue;
             }
 
             if ($ufield === 'idnumber' && $DB->record_exists_select('user', "$base AND idnumber = :idnumber",

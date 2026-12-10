@@ -81,6 +81,8 @@ $string['missingasunenrolled_desc'] = 'If a learner previously on a roster no lo
 
 // These strings are for the user settings.
 $string['userheading'] = 'Users';
+$string['mergethreshold'] = 'Same-person match threshold (%)';
+$string['mergethreshold_desc'] = 'When a learner\'s Moodle user is already linked to another learner record, the two records are scored out of 100: universal id 30, LSU id 25, student number 15, email 15, first name 8 and last name 7. Ids only count when they match exactly; email and names also count when nearly identical. Fields missing on either side are left out. At or above this score, and with the universal id or LSU id matching exactly, the records are treated as the same person: the new one is linked to the user and the old one is marked as merged. Below it, the learner is skipped and reported as an error. Every duplicate is emailed with its score and resolution. 0 turns automatic merging off.';
 $string['auth'] = 'Authentication for new users';
 $string['auth_desc'] = 'New users get username and email set to the learner\'s email and ID number set to the universal id.';
 $string['refreshlearners'] = 'Refresh learner details';
@@ -104,7 +106,8 @@ $string['reprocess'] = 'Reprocess OCE enrollment';
 $string['reprocess_desc'] = 'Fetch the current roster for each section above and update enrollments in this course. This can take a minute for large sections.';
 $string['reprocessnow'] = 'Reprocess enrollment';
 $string['reprocessdone'] = 'Done in {$a->elapsed}s: {$a->enrolled} enrolled or updated, {$a->removed} removed or suspended, {$a->created} new users.';
-$string['reprocessduplicates'] = '{$a} learner(s) matched more than one Moodle account and were skipped. Site administrators have been emailed the details.';
+$string['reprocessduplicates'] = '{$a} duplicate learner(s) could not be resolved and were skipped. Site administrators have been emailed the details and what to do.';
+$string['reprocessduplicatesresolved'] = '{$a} duplicate learner(s) were matched to an existing Moodle account automatically. Site administrators have been emailed the details.';
 $string['reprocesserrors'] = '{$a} error(s) occurred. Site administrators have been emailed the details.';
 $string['nosections'] = 'No OCE sections are mapped to this course.';
 $string['section'] = 'Section';

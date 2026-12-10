@@ -61,6 +61,7 @@ final class sync_test extends \advanced_testcase {
         set_config('unenrolaction', ENROL_EXT_REMOVED_SUSPEND, 'enrol_oce');
         set_config('refreshlearners', 1, 'enrol_oce');
         set_config('missingasunenrolled', 0, 'enrol_oce');
+        set_config('mergethreshold', 80, 'enrol_oce');
 
         $this->state = [
             'sections' => [79 => $this->section(79, '001')],
@@ -385,6 +386,10 @@ final class sync_test extends \advanced_testcase {
         $report->send();
 
         $this->assertCount(1, $report->duplicates);
+        $this->assertSame(1, $report->error_count());
+        foreach ($report->duplicates[self::LEARNER]->users as $user) {
+            $this->assertMatchesRegularExpression('/^\d+% \(/', $user->score);
+        }
         $this->assertSame(0, $this->linked_user(self::LEARNER));
         $this->assertSame('duplicate', $DB->get_field('enrol_oce_learners', 'matchstatus', ['learnerid' => self::LEARNER]));
         $this->assertSame(0, $report->counts['enrolled']);
@@ -393,10 +398,15 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
-     * Checks that two learners cannot be linked to the same Moodle user.
+     * Checks that two different people cannot be linked to the same Moodle user, and that this counts as an error.
      */
     public function test_two_learners_cannot_share_a_user(): void {
-        $this->state['learners']['second-learner'] = $this->learner('second-learner', 'moodle.preview@example.com', '');
+        $second = $this->learner('second-learner', 'moodle.preview@example.com', '');
+        $second['lsu_id'] = '89-2';
+        $second['student_number'] = 'X-2';
+        $second['first_name'] = 'Someone';
+        $second['last_name'] = 'Else';
+        $this->state['learners']['second-learner'] = $second;
         $this->state['rosters'][79][] = $this->entry('second-learner', 'enrolled', '2026-09-01', '2026-11-30');
 
         $report = $this->run_full();
@@ -404,6 +414,143 @@ final class sync_test extends \advanced_testcase {
         $this->assertNotSame(0, $this->linked_user(self::LEARNER));
         $this->assertSame(0, $this->linked_user('second-learner'));
         $this->assertCount(1, $report->duplicates);
+        $this->assertSame(1, $report->unresolved());
+        $this->assertSame(1, $report->error_count());
+        $this->assertStringStartsWith('Not resolved', $report->duplicates['second-learner']->resolution);
+    }
+
+    /**
+     * Checks that a new learner id for the same person is merged into the existing record when the score is high enough.
+     */
+    public function test_same_person_with_new_learner_id_is_merged(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        // Store the learner the way the live site had it: id, student number and email each missing their last character.
+        $oldid = substr(self::LEARNER, 0, -1);
+        $DB->set_field('enrol_oce_learners', 'learnerid', $oldid, ['learnerid' => self::LEARNER]);
+        $DB->set_field('enrol_oce_learners', 'student_number', 'X-', ['learnerid' => $oldid]);
+        $DB->set_field('enrol_oce_learners', 'email', 'moodle.preview@example.co', ['learnerid' => $oldid]);
+
+        $report = $this->run_full();
+
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+        $this->assertSame(sync::MERGED, $DB->get_field('enrol_oce_learners', 'matchstatus', ['learnerid' => $oldid]));
+        $this->assertSame($userid, (int) $DB->get_field('enrol_oce_learners', 'userid', ['learnerid' => $oldid]));
+        $this->assertCount(1, $report->duplicates);
+        $this->assertSame(0, $report->unresolved());
+        $this->assertSame(0, $report->error_count());
+        $this->assertStringStartsWith('Resolved automatically', $report->duplicates[self::LEARNER]->resolution);
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $userid)->status);
+
+        // The next run finds nothing left to resolve.
+        $this->assertCount(0, $this->run_full()->duplicates);
+    }
+
+    /**
+     * Checks that a user matching the new learner exactly settles the duplicate even when the score is below the threshold.
+     */
+    public function test_exact_user_match_merges_below_threshold(): void {
+        global $DB;
+
+        set_config('mergethreshold', 95, 'enrol_oce');
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $oldid = substr(self::LEARNER, 0, -1);
+        $DB->set_field('enrol_oce_learners', 'learnerid', $oldid, ['learnerid' => self::LEARNER]);
+        $DB->set_field('enrol_oce_learners', 'student_number', 'X-', ['learnerid' => $oldid]);
+        $DB->set_field('enrol_oce_learners', 'email', 'moodle.preview@example.co', ['learnerid' => $oldid]);
+
+        $report = $this->run_full();
+
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+        $this->assertSame(0, $report->error_count());
+        $resolution = $report->duplicates[self::LEARNER]->resolution;
+        $this->assertStringContainsString('exactly on ID number, email and username', $resolution);
+    }
+
+    /**
+     * Checks that the same case below the threshold, without an exact user match, is skipped, counted as an error, and explained.
+     */
+    public function test_same_person_below_threshold_is_reported_as_error(): void {
+        global $DB;
+
+        set_config('mergethreshold', 95, 'enrol_oce');
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $oldid = substr(self::LEARNER, 0, -1);
+        $DB->set_field('enrol_oce_learners', 'learnerid', $oldid, ['learnerid' => self::LEARNER]);
+        $DB->set_field('enrol_oce_learners', 'student_number', 'X-', ['learnerid' => $oldid]);
+        $DB->set_field('enrol_oce_learners', 'email', 'moodle.preview@example.co', ['learnerid' => $oldid]);
+
+        // The Moodle user still holds the universal id but no longer has the learner's username and email.
+        $DB->update_record('user', (object) ['id' => $userid, 'username' => 'changed', 'email' => 'changed@example.com']);
+
+        $report = $this->run_full();
+
+        $this->assertSame(0, $this->linked_user(self::LEARNER));
+        $this->assertSame(1, $report->error_count());
+        $this->assertStringContainsString('below the 95% threshold', $report->duplicates[self::LEARNER]->resolution);
+        $this->assertStringContainsString('threshold 95%', $report->duplicates[self::LEARNER]->score);
+    }
+
+    /**
+     * Checks that a learner matching an existing user exactly is linked to it, not created, and updates its details.
+     */
+    public function test_exact_match_links_existing_user_and_updates_it(): void {
+        global $DB;
+
+        $user = $this->getDataGenerator()->create_user(['username' => 'moodle.preview@example.com',
+            'email' => 'moodle.preview@example.com', 'idnumber' => 'WD3-PREVIEW', 'firstname' => 'Old', 'lastname' => 'Name']);
+
+        $report = $this->run_full();
+
+        $this->assertSame(0, $report->counts['userscreated']);
+        $this->assertSame((int) $user->id, $this->linked_user(self::LEARNER));
+        $this->assertSame('Preview', $DB->get_field('user', 'firstname', ['id' => $user->id]));
+        $this->assertSame('Learner', $DB->get_field('user', 'lastname', ['id' => $user->id]));
+        $this->assertSame(1, $report->counts['usersupdated']);
+    }
+
+    /**
+     * Checks that a first link by email fills an empty ID number but keeps one the user already has.
+     */
+    public function test_first_link_fills_empty_idnumber_but_keeps_existing_one(): void {
+        global $DB;
+
+        $empty = $this->getDataGenerator()->create_user(['username' => 'moodle.preview@example.com',
+            'email' => 'moodle.preview@example.com', 'idnumber' => '']);
+        $this->run_full();
+        $this->assertSame('WD3-PREVIEW', $DB->get_field('user', 'idnumber', ['id' => $empty->id]));
+
+        $this->state['learners']['other'] = $this->learner('other', 'other@example.com', 'WD-OTHER');
+        $this->state['rosters'][79][] = $this->entry('other', 'enrolled', '2026-09-01', '2026-11-30');
+        $kept = $this->getDataGenerator()->create_user(['username' => 'other@example.com', 'email' => 'other@example.com',
+            'idnumber' => 'SOMETHING-ELSE', 'firstname' => 'Someone', 'lastname' => 'Else']);
+        $report = $this->run_full();
+
+        $this->assertSame((int) $kept->id, $this->linked_user('other'));
+        $this->assertSame('SOMETHING-ELSE', $DB->get_field('user', 'idnumber', ['id' => $kept->id]));
+        $this->assertCount(1, $report->warnings);
+    }
+
+    /**
+     * Checks that when several users hold the universal id, the one matching exactly is chosen and the duplicate is reported.
+     */
+    public function test_one_exact_user_among_several_with_the_universal_id(): void {
+        $exact = $this->getDataGenerator()->create_user(['username' => 'moodle.preview@example.com',
+            'email' => 'moodle.preview@example.com', 'idnumber' => 'WD3-PREVIEW']);
+        $this->getDataGenerator()->create_user(['username' => 'stale', 'idnumber' => 'WD3-PREVIEW']);
+
+        $report = $this->run_full();
+
+        $this->assertSame((int) $exact->id, $this->linked_user(self::LEARNER));
+        $this->assertSame(0, $report->counts['userscreated']);
+        $this->assertCount(1, $report->duplicates);
+        $this->assertSame(0, $report->error_count());
     }
 
     /**

@@ -149,6 +149,10 @@ if ($ADMIN->fulltree) {
     $settings->add(new admin_setting_configcheckbox("$c/refreshlearners",
         get_string('refreshlearners', $c), get_string('refreshlearners_desc', $c), 1));
 
+    // Set how sure the plugin must be before it treats two learner records as one person.
+    $settings->add(new admin_setting_configtext("$c/mergethreshold",
+        get_string('mergethreshold', $c), get_string('mergethreshold_desc', $c), 80, PARAM_INT, 5));
+
     // Choose the authentication method for new users.
     $authoptions = [];
     foreach (get_enabled_auth_plugins() as $auth) {

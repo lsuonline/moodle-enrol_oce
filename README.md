@@ -64,14 +64,35 @@ Network errors, HTTP 429 and 5xx are retried twice.
    4. exactly one user with `username = email` or `email = email`
       (case-insensitive);
    5. no match: a user is created (username and email = email, idnumber =
-      universal_id, auth from settings).
+      universal_id, auth from settings). A user is never created when one
+      already matches.
 
-   Several users at step 2 or 4, or a user already linked to another learner,
-   is a duplicate: logged, skipped, and emailed. If a learner moves to a
-   different user, the old user gets the unenrol action for that learner's
-   sections and the move is emailed.
-5. **User updates**: first name, last name, email and universal id (idnumber)
-   that changed in the API since the last run are pushed to the user. Username
+   A user matches a learner **exactly** when its idnumber is the universal id
+   and its username and email are the learner's email.
+
+   **Duplicates** are always emailed, each with its resolution:
+   - Several users hold the universal id: if exactly one matches exactly, the
+     learner is linked to it (resolved); otherwise the learner is skipped.
+   - Several users match the email: the learner is skipped. Each user's match
+     score is listed.
+   - The chosen user is already linked to another learner record: the two are
+     treated as one person if the user matches the learner exactly, or if the
+     two learner records score at or above the *Same-person match threshold*
+     (default 80%) with the universal id or LSU id matching exactly. The older
+     record is then marked `merged` and the learner is linked (resolved);
+     otherwise the learner is skipped.
+
+   The score weighs universal id 30, LSU id 25, student number 15, email 15,
+   first name 8 and last name 7. Ids only count when exact; email and names
+   also count when nearly identical. Fields missing on either side are left
+   out. An unresolved duplicate counts as an error, and its email says what to
+   do. If a learner moves to a different user, the old user gets the unenrol
+   action for that learner's sections and the move is emailed.
+5. **User updates**: a learner linked to a user for the first time brings the
+   user's names, email and username in line with the learner, and fills an
+   empty idnumber (an existing different idnumber is kept and emailed). After
+   that, first name, last name, email and universal id (idnumber) that changed
+   in the API since the last run are pushed to the user. Username
    follows email only for accounts whose username currently equals their
    email. A change is skipped (and emailed every run until resolved) if the new
    email, username or idnumber belongs to another user; the old value stays in

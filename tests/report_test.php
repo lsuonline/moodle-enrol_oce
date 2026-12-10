@@ -68,7 +68,7 @@ final class report_test extends \advanced_testcase {
         $sink->close();
 
         $this->assertCount(1, $messages);
-        $this->assertStringContainsString('completed with no problems (Full sync)', $messages[0]->subject);
+        $this->assertStringContainsString('OCE enrollment (Full sync): No errors', $messages[0]->subject);
         $this->assertStringContainsString('RUN LOG', $messages[0]->body);
         $this->assertStringContainsString('Fetched 4 sections.', $messages[0]->body);
     }
@@ -88,7 +88,7 @@ final class report_test extends \advanced_testcase {
         $sink->close();
 
         $this->assertCount(1, $messages);
-        $this->assertStringContainsString('0 duplicate users, 0 warnings, 1 errors', $messages[0]->subject);
+        $this->assertStringContainsString('OCE enrollment (Full sync): 1 error', $messages[0]->subject);
         $body = $messages[0]->body;
         $this->assertStringContainsString('ERRORS', $body);
         $this->assertLessThan(strpos($body, 'RUN LOG'), strpos($body, 'ERRORS'));
@@ -125,6 +125,31 @@ final class report_test extends \advanced_testcase {
 
         $this->assertStringContainsString('finished in', $report->email_body());
         $this->assertStringContainsString(' seconds with 1 error and 2 warnings.', $report->email_body());
+    }
+
+    /**
+     * Checks that an unresolved duplicate counts as an error and a resolved one is named on its own, both with resolutions.
+     */
+    public function test_duplicates_are_always_reported_with_their_resolution(): void {
+        $learner = (object) ['learnerid' => 'L1', 'email' => 'a@example.com', 'first_name' => 'A', 'last_name' => 'B',
+            'universal_id' => 'WD-1', 'lsu_id' => '89-1', 'student_number' => 'X-1'];
+        $user = (object) ['id' => 6, 'username' => 'a@example.com', 'email' => 'a@example.com', 'idnumber' => 'WD-1'];
+
+        $unresolved = $this->report();
+        $unresolved->duplicate($learner, [$user], 79, 'Moodle user 6 is already linked to learner L0', false,
+            'Not resolved, and the learner was skipped.', '60% (...), threshold 80%');
+        $unresolved->log($unresolved->summary());
+        $body = $unresolved->email_body();
+        $this->assertStringContainsString('seconds with 1 error.', $body);
+        $this->assertStringContainsString('  Resolution: Not resolved, and the learner was skipped.', $body);
+        $this->assertStringContainsString('  Match score: 60% (...), threshold 80%', $body);
+        $this->assertContains('  errors:            1', explode("\n", $body));
+
+        $resolved = $this->report();
+        $resolved->duplicate($learner, [$user], 79, 'Moodle user 6 is already linked to learner L0', true,
+            'Resolved automatically.', '84% (...), threshold 80%');
+        $this->assertSame(0, $resolved->error_count());
+        $this->assertStringContainsString('seconds with 1 duplicate user resolved automatically.', $resolved->email_body());
     }
 
     /**

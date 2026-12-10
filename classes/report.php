@@ -137,27 +137,57 @@ class report {
     }
 
     /**
-     * Records a learner who matched more than one Moodle user.
+     * Records a duplicate learner and how it was resolved.
+     *
+     * A duplicate is a learner who matches more than one Moodle user, or whose Moodle user is already linked
+     * to another learner record. Every duplicate is emailed with its resolution, and an unresolved one also
+     * counts as an error.
      *
      * @param \stdClass $learner The learner metadata.
-     * @param array $users The matching user records, with id, username, email and idnumber.
+     * @param array $users The matching user records, with id, username, email and idnumber, and optionally a score.
      * @param int $sectionid The section that needed this learner.
-     * @param string $reason A short reason.
+     * @param string $reason Why the learner is a duplicate.
+     * @param bool $resolved True when the plugin resolved the duplicate and linked the learner.
+     * @param string $resolution What was done, or what an administrator needs to do.
+     * @param string $score The match score between the two learner records, or an empty string when there is none.
      */
-    public function duplicate(\stdClass $learner, array $users, int $sectionid, string $reason): void {
+    public function duplicate(\stdClass $learner, array $users, int $sectionid, string $reason, bool $resolved,
+            string $resolution, string $score = ''): void {
         $key = $learner->learnerid;
 
-        // List each learner only once, but remember every section the learner blocked.
+        // List each learner only once, but remember every section the learner appeared in.
         if (!isset($this->duplicates[$key])) {
             $this->duplicates[$key] = (object) [
                 'learner' => $learner,
                 'users' => $users,
                 'reason' => $reason,
+                'resolved' => $resolved,
+                'resolution' => $resolution,
+                'score' => $score,
                 'sections' => [],
             ];
-            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}) - $reason");
+            $outcome = $resolved ? 'resolved automatically' : 'not resolved, skipped';
+            $this->log("  DUPLICATE: learner {$learner->learnerid} ({$learner->email}), $outcome: $reason.");
         }
         $this->duplicates[$key]->sections[$sectionid] = $sectionid;
+    }
+
+    /**
+     * Counts the duplicates that were not resolved.
+     *
+     * @return int The number of unresolved duplicates.
+     */
+    public function unresolved(): int {
+        return count(array_filter($this->duplicates, fn($dup) => !$dup->resolved));
+    }
+
+    /**
+     * Counts the errors, including unresolved duplicates.
+     *
+     * @return int The number of errors.
+     */
+    public function error_count(): int {
+        return count($this->errors) + $this->unresolved();
     }
 
     /**
@@ -182,7 +212,7 @@ class report {
         }
         $lines[] = sprintf('  %-18s %d', 'duplicates:', count($this->duplicates));
         $lines[] = sprintf('  %-18s %d', 'warnings:', count($this->warnings));
-        $lines[] = sprintf('  %-18s %d', 'errors:', count($this->errors));
+        $lines[] = sprintf('  %-18s %d', 'errors:', $this->error_count());
 
         return implode("\n", $lines);
     }
@@ -205,19 +235,28 @@ class report {
         $out[] = '';
 
         if ($this->duplicates) {
-            array_push($out, ...self::banner('LEARNERS MATCHING MORE THAN ONE MOODLE USER (SKIPPED)'));
+            array_push($out, ...self::banner('DUPLICATE LEARNERS'));
             foreach ($this->duplicates as $dup) {
                 $l = $dup->learner;
                 $out[] = "Learner {$l->learnerid}";
                 $out[] = "  Name: {$l->first_name} {$l->last_name}";
                 $out[] = "  Email: {$l->email}";
                 $out[] = "  Universal ID: {$l->universal_id}";
+                $out[] = "  LSU ID: {$l->lsu_id}";
+                $out[] = "  Student number: {$l->student_number}";
                 $out[] = "  Reason: {$dup->reason}";
                 $out[] = '  Sections: ' . implode(', ', $dup->sections);
+                if ($dup->score !== '') {
+                    $out[] = "  Match score: {$dup->score}";
+                }
                 $out[] = '  Moodle users:';
                 foreach ($dup->users as $u) {
                     $out[] = "    id {$u->id}: username={$u->username} email={$u->email} idnumber={$u->idnumber}";
+                    if (!empty($u->score)) {
+                        $out[] = "      match score: {$u->score}";
+                    }
                 }
+                $out[] = "  Resolution: {$dup->resolution}";
                 $out[] = '';
             }
         }
@@ -263,12 +302,16 @@ class report {
      */
     private function outcome(): string {
         $parts = [];
-        $problems = ['error' => $this->errors, 'warning' => $this->warnings, 'duplicate user' => $this->duplicates];
-        foreach ($problems as $noun => $list) {
-            $n = count($list);
+        foreach (['error' => $this->error_count(), 'warning' => count($this->warnings)] as $noun => $n) {
             if ($n) {
                 $parts[] = $n . ' ' . $noun . ($n === 1 ? '' : 's');
             }
+        }
+
+        // Unresolved duplicates are already counted as errors, so only name the resolved ones.
+        $resolved = count($this->duplicates) - $this->unresolved();
+        if ($resolved) {
+            $parts[] = $resolved . ' duplicate user' . ($resolved === 1 ? '' : 's') . ' resolved automatically';
         }
 
         if (!$parts) {
@@ -317,10 +360,7 @@ class report {
         }
 
         $site = format_string(get_site()->shortname);
-        $subject = $problems
-            ? sprintf('[%s] OCE enrollment: %d duplicate users, %d warnings, %d errors (%s)', $site,
-                count($this->duplicates), count($this->warnings), count($this->errors), $this->label)
-            : sprintf('[%s] OCE enrollment: completed with no problems (%s)', $site, $this->label);
+        $subject = sprintf('[%s] OCE enrollment (%s): %s', $site, $this->label, ucfirst($this->outcome()));
         $body = $this->email_body();
         $from = \core_user::get_noreply_user();
 
