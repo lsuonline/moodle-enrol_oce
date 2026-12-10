@@ -33,7 +33,69 @@ function xmldb_enrol_oce_upgrade($oldversion) {
     global $DB;
     $dbman = $DB->get_manager();
 
-    // Add future upgrade steps here.
+    if ($oldversion < 2026121000) {
+
+        // Replace the due date rule JSON and the text updated_at value with one typed column per value.
+        $table = new xmldb_table('enrol_oce_sections');
+        $newfields = [
+            new xmldb_field('due_days_after_enroll', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_rule_type'),
+            new xmldb_field('due_days_per_concurrent', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_days_after_enroll'),
+            new xmldb_field('due_grace_period_days', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_days_per_concurrent'),
+            new xmldb_field('due_fixed_date', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_grace_period_days'),
+            new xmldb_field('due_rule_updated_at', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_fixed_date'),
+            new xmldb_field('api_updated_ts', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_rule_updated_at'),
+        ];
+        foreach ($newfields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+
+        // Copy the existing values into the new columns, using the server timezone for times without an offset.
+        $tz = core_date::get_server_timezone_object();
+        $tots = function($value) use ($tz): ?int {
+            if (!is_string($value) || trim($value) === '') {
+                return null;
+            }
+            try {
+                return (new DateTimeImmutable(trim($value), $tz))->getTimestamp();
+            } catch (Exception $e) {
+                return null;
+            }
+        };
+        $toint = fn($value): ?int => is_int($value) || (is_string($value) && preg_match('/^-?\d+$/', trim($value)))
+            ? (int) $value : null;
+
+        $rs = $DB->get_recordset('enrol_oce_sections', null, '', 'id, due_date_rule, api_updated_at');
+        foreach ($rs as $row) {
+            $rule = $row->due_date_rule ? json_decode($row->due_date_rule) : null;
+            $rule = is_object($rule) ? $rule : new stdClass();
+            $DB->update_record('enrol_oce_sections', (object) [
+                'id' => $row->id,
+                'due_days_after_enroll' => $toint($rule->days_after_enroll ?? null),
+                'due_days_per_concurrent' => $toint($rule->days_per_concurrent_enroll ?? null),
+                'due_grace_period_days' => $toint($rule->grace_period_days ?? null),
+                'due_fixed_date' => $tots($rule->fixed_due_date ?? null),
+                'due_rule_updated_at' => $tots($rule->updated_at ?? null),
+                'api_updated_ts' => $tots($row->api_updated_at),
+            ]);
+        }
+        $rs->close();
+
+        // Drop the JSON column and the text updated_at column.
+        foreach (['due_date_rule', 'api_updated_at'] as $name) {
+            $field = new xmldb_field($name);
+            if ($dbman->field_exists($table, $field)) {
+                $dbman->drop_field($table, $field);
+            }
+        }
+
+        // Give the new timestamp column the old column's name.
+        $field = new xmldb_field('api_updated_ts', XMLDB_TYPE_INTEGER, '10', null, null, null, null, 'due_rule_updated_at');
+        $dbman->rename_field($table, $field, 'api_updated_at');
+
+        upgrade_plugin_savepoint(true, 2026121000, 'enrol', 'oce');
+    }
 
     return true;
 }

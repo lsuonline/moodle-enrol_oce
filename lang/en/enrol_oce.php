@@ -98,7 +98,8 @@ $string['statusheading_desc'] = '<p>Syncing runs only from the scheduled task {$
 $string['laststatus'] = 'Last full sync: {$a}';
 $string['laststatusnever'] = '<p>No full sync has run yet.</p>';
 
-// These strings are for the reprocess page.
+// These strings are for the reprocess page and its event.
+$string['eventcoursereprocessed'] = 'OCE enrollment reprocessed';
 $string['reprocess'] = 'Reprocess OCE enrollment';
 $string['reprocess_desc'] = 'Fetch the current roster for each section above and update enrollments in this course. This can take a minute for large sections.';
 $string['reprocessnow'] = 'Reprocess enrollment';
@@ -117,7 +118,8 @@ $string['apirequestfailed'] = 'Request to {$a->url} failed: {$a->detail}';
 $string['apibadjson'] = 'Invalid JSON from {$a}';
 $string['apibadresponse'] = 'Unexpected response: {$a}';
 $string['apitoomanypages'] = 'Too many pages following {$a}';
-$string['apiforeignnext'] = 'Refusing to follow a "next" link to another host: {$a}';
+$string['apipaginationloop'] = 'Stopped paging because a "next" link pointed back to a page already fetched: {$a}';
+$string['apiforeignnext'] = 'Refusing to follow a "next" link to another scheme, host or port: {$a}';
 $string['emptyshortname'] = 'Section {$a}: the short name template produced an empty short name.';
 
 // These strings describe the stored data for the privacy API.

@@ -190,6 +190,29 @@ class enrol_oce_plugin extends enrol_plugin {
     }
 
     /**
+     * Adds a reprocess icon to the instance's row on the Enrolment methods page.
+     *
+     * @param stdClass $instance The enrol instance.
+     * @return array The action icons.
+     */
+    public function get_action_icons(stdClass $instance) {
+        global $OUTPUT;
+
+        $icons = parent::get_action_icons($instance);
+        $context = context_course::instance($instance->courseid);
+
+        // Only offer reprocessing to users who may run it, in courses that have OCE sections.
+        if (has_capability('enrol/oce:reprocess', $context) && self::course_has_sections((int) $instance->courseid)) {
+            $icons[] = $OUTPUT->action_icon(
+                new moodle_url('/enrol/oce/reprocess.php', ['courseid' => $instance->courseid]),
+                new pix_icon('i/reload', get_string('reprocess', 'enrol_oce'), 'core', ['class' => 'iconsmall'])
+            );
+        }
+
+        return $icons;
+    }
+
+    /**
      * Restores an enrol instance from a backup.
      *
      * @param restore_enrolments_structure_step $step The restore step.

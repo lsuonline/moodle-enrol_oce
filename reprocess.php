@@ -106,8 +106,20 @@ $printer = function(string $line): void {
 $report = enrol_oce_plugin::run_course_reprocess($course->id, true, $printer);
 echo html_writer::end_tag('pre');
 
-// Show a summary of the run.
+// Log who reprocessed the course and what changed.
 $c = $report->counts;
+\enrol_oce\event\course_reprocessed::create([
+    'context' => $context,
+    'other' => [
+        'enrolled' => $c['enrolled'],
+        'removed' => $c['suspended'] + $c['unenrolled'],
+        'userscreated' => $c['userscreated'],
+        'duplicates' => count($report->duplicates),
+        'errors' => count($report->errors),
+    ],
+])->trigger();
+
+// Show a summary of the run.
 $summary = get_string('reprocessdone', 'enrol_oce', (object) [
     'enrolled' => $c['enrolled'],
     'removed' => $c['suspended'] + $c['unenrolled'],

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" ?>
-<XMLDB PATH="enrol/oce/db" VERSION="20261209" COMMENT="This file defines the database tables for the enrol_oce plugin."
+<XMLDB PATH="enrol/oce/db" VERSION="20261210" COMMENT="This file defines the database tables for the enrol_oce plugin."
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xsi:noNamespaceSchemaLocation="../../../lib/xmldb/xmldb.xsd"
 >
@@ -16,9 +16,13 @@
         <FIELD NAME="start_date" TYPE="char" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the start date from the API in YYYY-MM-DD format."/>
         <FIELD NAME="end_date" TYPE="char" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the end date from the API in YYYY-MM-DD format."/>
         <FIELD NAME="grading_scheme" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false"/>
-        <FIELD NAME="due_rule_type" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false"/>
-        <FIELD NAME="due_date_rule" TYPE="text" NOTNULL="false" SEQUENCE="false" COMMENT="This is the raw due_date_rule JSON from the API."/>
-        <FIELD NAME="api_updated_at" TYPE="char" LENGTH="40" NOTNULL="false" SEQUENCE="false" COMMENT="This is the updated_at value from the API."/>
+        <FIELD NAME="due_rule_type" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false" COMMENT="This is the due date rule type from the API, such as DaysAfterEnrollment or FixDate."/>
+        <FIELD NAME="due_days_after_enroll" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the number of days after enrollment that work is due."/>
+        <FIELD NAME="due_days_per_concurrent" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the number of extra days allowed per concurrent enrollment."/>
+        <FIELD NAME="due_grace_period_days" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the number of grace days after the due date."/>
+        <FIELD NAME="due_fixed_date" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the fixed due date as a Unix timestamp."/>
+        <FIELD NAME="due_rule_updated_at" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is when the due date rule last changed in the API, as a Unix timestamp."/>
+        <FIELD NAME="api_updated_at" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is when the section last changed in the API, as a Unix timestamp."/>
         <FIELD NAME="courseid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="This is the mapped Moodle course id, or 0 when the section is not mapped."/>
         <FIELD NAME="groupid" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false" COMMENT="This is the Moodle group for this section, or 0 when there is none."/>
         <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>

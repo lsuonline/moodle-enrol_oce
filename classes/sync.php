@@ -214,7 +214,8 @@ class sync {
             throw new \moodle_exception('apibadresponse', 'enrol_oce', '', 'section without id');
         }
 
-        $rule = isset($s->due_date_rule) ? (object) $s->due_date_rule : null;
+        // Read the due date rule, which every field below treats as empty when it is missing.
+        $rule = isset($s->due_date_rule) ? (object) $s->due_date_rule : new \stdClass();
 
         $data = (object) [
             'sectionid' => (int) $s->id,
@@ -226,9 +227,13 @@ class sync {
             'start_date' => self::date_or_null($s->start_date ?? null),
             'end_date' => self::date_or_null($s->end_date ?? null),
             'grading_scheme' => self::str($s->grading_scheme ?? '', 50),
-            'due_rule_type' => $rule ? self::str($rule->rule_type ?? '', 50) : null,
-            'due_date_rule' => $rule ? json_encode($rule) : null,
-            'api_updated_at' => self::str($s->updated_at ?? '', 40),
+            'due_rule_type' => self::str_or_null($rule->rule_type ?? null, 50),
+            'due_days_after_enroll' => self::int_or_null($rule->days_after_enroll ?? null),
+            'due_days_per_concurrent' => self::int_or_null($rule->days_per_concurrent_enroll ?? null),
+            'due_grace_period_days' => self::int_or_null($rule->grace_period_days ?? null),
+            'due_fixed_date' => self::datetime_to_ts($rule->fixed_due_date ?? null),
+            'due_rule_updated_at' => self::datetime_to_ts($rule->updated_at ?? null),
+            'api_updated_at' => self::datetime_to_ts($s->updated_at ?? null),
             'timemodified' => time(),
         ];
 
@@ -1238,7 +1243,59 @@ class sync {
     }
 
     /**
+     * Converts an ISO 8601 date and time from the API into a Unix timestamp.
+     *
+     * @param mixed $value The value from the API, such as "2026-10-13T19:43:02.506595Z".
+     * @return int|null The timestamp, or null when the value is empty or not a date and time.
+     */
+    public static function datetime_to_ts(mixed $value): ?int {
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        // A value without its own offset is read in the server timezone.
+        try {
+            $dt = new \DateTimeImmutable(trim($value), \core_date::get_server_timezone_object());
+        } catch (\Exception $e) {
+            return null;
+        }
+
+        return $dt->getTimestamp();
+    }
+
+    /**
+     * Converts a whole-number value from the API into an integer.
+     *
+     * @param mixed $value The value from the API.
+     * @return int|null The integer, or null when the value is empty or not a whole number.
+     */
+    public static function int_or_null(mixed $value): ?int {
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && preg_match('/^-?\d+$/', trim($value))) {
+            return (int) trim($value);
+        }
+
+        return null;
+    }
+
+    /**
+     * Converts a value to a trimmed string cut to a column's length, or null when it is empty.
+     *
+     * @param mixed $value The value.
+     * @param int $len The maximum length.
+     * @return string|null The string, or null when the value is empty.
+     */
+    private static function str_or_null(mixed $value, int $len): ?string {
+        $string = self::str($value ?? '', $len);
+        return $string === '' ? null : $string;
+    }
+
+    /**
      * Converts a value to a trimmed string and cuts it to a column's length.
+     *
+     * A nested list or object is not a value for a single column, so it becomes an empty string.
      *
      * @param mixed $value The value.
      * @param int $len The maximum length.
@@ -1246,7 +1303,7 @@ class sync {
      */
     private static function str(mixed $value, int $len): string {
         if (is_array($value) || is_object($value)) {
-            $value = json_encode($value);
+            return '';
         }
         return \core_text::substr(trim((string) $value), 0, $len);
     }

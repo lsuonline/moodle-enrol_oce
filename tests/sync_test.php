@@ -1,0 +1,563 @@
+<?php
+// This file is part of Moodle - http://moodle.org/
+//
+// Moodle is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// Moodle is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+
+namespace enrol_oce;
+
+/**
+ * Tests the sync engine end to end against a fake OCE API.
+ *
+ * Each test builds the API's data in a state array, runs a full sync or a course reprocess
+ * through the real sync class, and checks the Moodle courses, users, enrolments and metadata.
+ *
+ * @package    enrol_oce
+ * @copyright  2026 onwards LSU Online & Continuing Education
+ * @author     Robert Russo
+ * @license    https://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
+ * @covers     \enrol_oce\sync
+ * @covers     \enrol_oce\report
+ * @covers     \enrol_oce\observer
+ * @covers     \enrol_oce\event\course_reprocessed
+ */
+#[\PHPUnit\Framework\Attributes\CoversClass(sync::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(report::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(observer::class)]
+#[\PHPUnit\Framework\Attributes\CoversClass(\enrol_oce\event\course_reprocessed::class)]
+final class sync_test extends \advanced_testcase {
+
+    /** @var string The base URL of the fake API. */
+    private const BASE = 'https://api.example.com/api/moodle/v1/';
+
+    /** @var string The learner id used by most tests. */
+    private const LEARNER = 'b7651859-4f14-410e-9a62-2a95501155b5';
+
+    /** @var array The fake API's data, which tests change between runs. */
+    private array $state;
+
+    /**
+     * Enables and configures the plugin, and loads the fake API with one section, roster and learner.
+     */
+    protected function setUp(): void {
+        parent::setUp();
+        $this->resetAfterTest();
+
+        $enabled = array_keys(enrol_get_plugins(true));
+        $enabled[] = 'oce';
+        set_config('enrol_plugins_enabled', implode(',', array_unique($enabled)));
+        set_config('baseurl', self::BASE, 'enrol_oce');
+        set_config('token', 'secret-token', 'enrol_oce');
+        set_config('unenrolaction', ENROL_EXT_REMOVED_SUSPEND, 'enrol_oce');
+        set_config('refreshlearners', 1, 'enrol_oce');
+        set_config('missingasunenrolled', 0, 'enrol_oce');
+
+        $this->state = [
+            'sections' => [79 => $this->section(79, '001')],
+            'rosters' => [79 => [$this->entry(self::LEARNER, 'enrolled', '2026-09-01', '2026-11-30')]],
+            'learners' => [self::LEARNER => $this->learner(self::LEARNER, 'moodle.preview@example.com', 'WD3-PREVIEW')],
+            'calls' => [],
+        ];
+    }
+
+    /**
+     * Builds a section as the sections endpoint returns it.
+     *
+     * @param int $id The section id.
+     * @param string $number The section number.
+     * @return array The section.
+     */
+    private function section(int $id, string $number): array {
+        return [
+            'id' => $id,
+            'course_code' => 'D1-PREVIEW',
+            'code' => $number,
+            'section_number' => $number,
+            'title' => 'D1 preview course',
+            'status' => 'active',
+            'start_date' => '2026-09-01',
+            'end_date' => '2026-12-15',
+            'grading_scheme' => 'pass_fail',
+            'due_date_rule' => [
+                'rule_type' => 'DaysAfterEnrollment',
+                'days_after_enroll' => 90,
+                'days_per_concurrent_enroll' => null,
+                'grace_period_days' => 3,
+                'fixed_due_date' => null,
+                'updated_at' => '2026-10-13T19:43:02.506595Z',
+            ],
+            'updated_at' => '2026-11-06T14:42:13.252106Z',
+        ];
+    }
+
+    /**
+     * Builds a roster entry as the roster endpoint returns it.
+     *
+     * @param string $learnerid The learner id.
+     * @param string $status The roster status.
+     * @param string|null $start The enrollment start date.
+     * @param string|null $end The enrollment end date.
+     * @return array The roster entry.
+     */
+    private function entry(string $learnerid, string $status, ?string $start, ?string $end): array {
+        return ['id' => $learnerid, 'status' => $status, 'enrollment_start_date' => $start, 'enrollment_end_date' => $end];
+    }
+
+    /**
+     * Builds a learner as the learner endpoint returns it.
+     *
+     * @param string $id The learner id.
+     * @param string $email The email address.
+     * @param string $universalid The universal id.
+     * @return array The learner.
+     */
+    private function learner(string $id, string $email, string $universalid): array {
+        return [
+            'id' => $id,
+            'student_number' => 'X-1',
+            'universal_id' => $universalid,
+            'lsu_id' => '89-1',
+            'email' => $email,
+            'first_name' => 'Preview',
+            'last_name' => 'Learner',
+        ];
+    }
+
+    /**
+     * Builds a client whose requests are answered from the state array.
+     *
+     * @return api The client.
+     */
+    private function api(): api {
+        $transport = function(string $url): array {
+            $this->state['calls'][] = $url;
+            $path = substr($url, strlen(self::BASE));
+            $page = fn(array $rows): array => ['status' => 200, 'error' => '',
+                'body' => json_encode(['next' => null, 'previous' => null, 'results' => array_values($rows)])];
+
+            if ($path === 'sections/') {
+                return $page($this->state['sections']);
+            }
+            if (preg_match('#^sections/(\d+)/roster/$#', $path, $m)) {
+                return $page($this->state['rosters'][$m[1]] ?? []);
+            }
+            if (preg_match('#^learners/([^/]+)/$#', $path, $m) && isset($this->state['learners'][urldecode($m[1])])) {
+                return ['status' => 200, 'error' => '', 'body' => json_encode($this->state['learners'][urldecode($m[1])])];
+            }
+            return ['status' => 404, 'error' => '', 'body' => '{"detail":"Not found."}'];
+        };
+
+        return new api(get_config('enrol_oce'), $transport, 0);
+    }
+
+    /**
+     * Runs a full sync against the fake API.
+     *
+     * @return report The report for the run.
+     */
+    private function run_full(): report {
+        $report = new report('Test', false);
+        (new sync($report, $this->api()))->run_full();
+        return $report;
+    }
+
+    /**
+     * Reprocesses one course against the fake API.
+     *
+     * @param int $courseid The course id.
+     * @return report The report for the run.
+     */
+    private function run_course(int $courseid): report {
+        $report = new report('Test', false);
+        (new sync($report, $this->api()))->run_course($courseid);
+        return $report;
+    }
+
+    /**
+     * Counts the calls the fake API received for a learner.
+     *
+     * @param string $learnerid The learner id.
+     * @return int The number of calls.
+     */
+    private function learner_calls(string $learnerid): int {
+        return count(array_filter($this->state['calls'], fn($url) => str_ends_with($url, "learners/$learnerid/")));
+    }
+
+    /**
+     * Returns a user's enrolment in a course through this plugin.
+     *
+     * @param int $courseid The course id.
+     * @param int $userid The user id.
+     * @return \stdClass|false The user enrolment, or false when there is none.
+     */
+    private function ue(int $courseid, int $userid): \stdClass|false {
+        global $DB;
+        return $DB->get_record_sql('SELECT ue.* FROM {user_enrolments} ue
+                                      JOIN {enrol} e ON e.id = ue.enrolid
+                                     WHERE e.courseid = :courseid AND e.enrol = :enrol AND ue.userid = :userid',
+            ['courseid' => $courseid, 'enrol' => 'oce', 'userid' => $userid]);
+    }
+
+    /**
+     * Returns the Moodle user linked to a learner.
+     *
+     * @param string $learnerid The learner id.
+     * @return int The user id, or 0 when the learner is not linked.
+     */
+    private function linked_user(string $learnerid): int {
+        global $DB;
+        return (int) $DB->get_field('enrol_oce_learners', 'userid', ['learnerid' => $learnerid]);
+    }
+
+    /**
+     * Checks that a full sync creates the course and user, enrols with the roster's dates, and stores typed metadata.
+     */
+    public function test_full_sync_creates_course_user_enrolment_and_typed_metadata(): void {
+        global $DB;
+
+        $report = $this->run_full();
+
+        $this->assertSame([], $report->errors);
+        $this->assertSame(1, $report->counts['coursescreated']);
+        $this->assertSame(1, $report->counts['userscreated']);
+        $this->assertSame(1, $report->counts['enrolled']);
+
+        // The course gets its names and dates from the section and the templates.
+        $section = $DB->get_record('enrol_oce_sections', ['sectionid' => 79], '*', MUST_EXIST);
+        $course = $DB->get_record('course', ['id' => $section->courseid], '*', MUST_EXIST);
+        $this->assertSame('D1-PREVIEW-001', $course->shortname);
+        $this->assertSame('oce-79', $course->idnumber);
+        $this->assertEquals(sync::date_to_ts('2026-09-01', false), $course->startdate);
+
+        // Each due date rule value has its own typed column.
+        $this->assertSame('DaysAfterEnrollment', $section->due_rule_type);
+        $this->assertEquals(90, $section->due_days_after_enroll);
+        $this->assertNull($section->due_days_per_concurrent);
+        $this->assertEquals(3, $section->due_grace_period_days);
+        $this->assertNull($section->due_fixed_date);
+        $this->assertEquals(strtotime('2026-10-13T19:43:02Z'), $section->due_rule_updated_at);
+        $this->assertEquals(strtotime('2026-11-06T14:42:13Z'), $section->api_updated_at);
+        $this->assertFalse(property_exists($section, 'due_date_rule'));
+
+        // The new user follows the username and email convention, with the universal id as the ID number.
+        $user = $DB->get_record('user', ['id' => $this->linked_user(self::LEARNER)], '*', MUST_EXIST);
+        $this->assertSame('moodle.preview@example.com', $user->username);
+        $this->assertSame('moodle.preview@example.com', $user->email);
+        $this->assertSame('WD3-PREVIEW', $user->idnumber);
+
+        // The enrolment runs from the start of the first day to the end of the last day.
+        $ue = $this->ue((int) $course->id, (int) $user->id);
+        $this->assertEquals(ENROL_USER_ACTIVE, $ue->status);
+        $this->assertEquals(sync::date_to_ts('2026-09-01', false), $ue->timestart);
+        $this->assertEquals(sync::date_to_ts('2026-11-30', true), $ue->timeend);
+        $this->assertTrue(user_has_role_assignment($user->id, $DB->get_field('role', 'id', ['shortname' => 'student']),
+            \context_course::instance($course->id)->id));
+
+        // The roster row records what was done.
+        $row = $DB->get_record('enrol_oce_enrollments', ['sectionid' => 79, 'learnerid' => self::LEARNER], '*', MUST_EXIST);
+        $this->assertSame('enrolled', $row->status);
+        $this->assertSame('2026-11-30', $row->enrollment_end_date);
+        $this->assertSame('enrolled', $row->moodlestatus);
+    }
+
+    /**
+     * Checks that a second run with nothing changed changes nothing in Moodle.
+     */
+    public function test_unchanged_run_changes_nothing(): void {
+        $this->run_full();
+        $report = $this->run_full();
+
+        $this->assertSame(0, $report->counts['enrolled']);
+        $this->assertSame(0, $report->counts['userscreated']);
+        $this->assertSame(0, $report->counts['usersupdated']);
+    }
+
+    /**
+     * Checks that a linked learner is not looked up again when refreshing is off, and is when it is on.
+     */
+    public function test_refresh_setting_controls_learner_lookups(): void {
+        set_config('refreshlearners', 0, 'enrol_oce');
+        $this->run_full();
+        $this->run_full();
+        $this->assertSame(1, $this->learner_calls(self::LEARNER));
+
+        set_config('refreshlearners', 1, 'enrol_oce');
+        $this->run_full();
+        $this->assertSame(2, $this->learner_calls(self::LEARNER));
+    }
+
+    /**
+     * Checks that changed learner details reach the Moodle user, with the username following the email.
+     */
+    public function test_changed_details_update_the_user(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['learners'][self::LEARNER]['first_name'] = 'Renamed';
+        $this->state['learners'][self::LEARNER]['email'] = 'new.address@example.com';
+        $report = $this->run_full();
+
+        $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
+        $this->assertSame('Renamed', $user->firstname);
+        $this->assertSame('new.address@example.com', $user->email);
+        $this->assertSame('new.address@example.com', $user->username);
+        $this->assertSame(1, $report->counts['usersupdated']);
+    }
+
+    /**
+     * Checks that a change is skipped and retried when the new email already belongs to another user.
+     */
+    public function test_conflicting_email_change_is_skipped_and_retried(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $this->getDataGenerator()->create_user(['username' => 'taken@example.com', 'email' => 'taken@example.com']);
+
+        $this->state['learners'][self::LEARNER]['email'] = 'taken@example.com';
+        $first = $this->run_full();
+        $second = $this->run_full();
+
+        $this->assertSame('moodle.preview@example.com', $DB->get_field('user', 'email', ['id' => $userid]));
+        $this->assertCount(1, $first->warnings);
+        $this->assertCount(1, $second->warnings);
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that a user with the universal id as their ID number wins over a different user with the email.
+     */
+    public function test_universal_id_takes_precedence_over_email(): void {
+        $byid = $this->getDataGenerator()->create_user(['username' => 'someone', 'idnumber' => 'WD3-PREVIEW']);
+        $this->getDataGenerator()->create_user([
+            'username' => 'moodle.preview@example.com', 'email' => 'moodle.preview@example.com',
+        ]);
+
+        $report = $this->run_full();
+
+        $this->assertSame([], $report->duplicates);
+        $this->assertSame((int) $byid->id, $this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that a changed universal id keeps the user whose username and email both still match.
+     */
+    public function test_changed_universal_id_keeps_the_user_matching_username_and_email(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $this->getDataGenerator()->create_user(['username' => 'other', 'idnumber' => 'WD3-CORRECTED']);
+
+        $this->state['learners'][self::LEARNER]['universal_id'] = 'WD3-CORRECTED';
+        $report = $this->run_full();
+
+        // The user stays linked, and the ID number update is skipped because another user holds it.
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+        $this->assertSame('WD3-PREVIEW', $DB->get_field('user', 'idnumber', ['id' => $userid]));
+        $this->assertCount(1, $report->warnings);
+    }
+
+    /**
+     * Checks that a learner matching two users only by email and username is reported and skipped, and admins are emailed.
+     */
+    public function test_ambiguous_learner_is_reported_and_skipped(): void {
+        global $DB;
+
+        $this->getDataGenerator()->create_user(['username' => 'moodle.preview@example.com', 'email' => 'a@example.com']);
+        $this->getDataGenerator()->create_user(['username' => 'second', 'email' => 'moodle.preview@example.com']);
+        $sink = $this->redirectEmails();
+
+        $report = new report('Test', false);
+        (new sync($report, $this->api()))->run_full();
+        $report->send();
+
+        $this->assertCount(1, $report->duplicates);
+        $this->assertSame(0, $this->linked_user(self::LEARNER));
+        $this->assertSame('duplicate', $DB->get_field('enrol_oce_learners', 'matchstatus', ['learnerid' => self::LEARNER]));
+        $this->assertSame(0, $report->counts['enrolled']);
+        $this->assertCount(1, $sink->get_messages());
+        $sink->close();
+    }
+
+    /**
+     * Checks that two learners cannot be linked to the same Moodle user.
+     */
+    public function test_two_learners_cannot_share_a_user(): void {
+        $this->state['learners']['second-learner'] = $this->learner('second-learner', 'moodle.preview@example.com', '');
+        $this->state['rosters'][79][] = $this->entry('second-learner', 'enrolled', '2026-09-01', '2026-11-30');
+
+        $report = $this->run_full();
+
+        $this->assertNotSame(0, $this->linked_user(self::LEARNER));
+        $this->assertSame(0, $this->linked_user('second-learner'));
+        $this->assertCount(1, $report->duplicates);
+    }
+
+    /**
+     * Checks that an unenrolled learner is suspended, and re-enrolled when the roster says so again.
+     */
+    public function test_unenrolled_learner_is_suspended_then_restored(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['rosters'][79][0]['status'] = 'unenrolled';
+        $this->run_course($courseid);
+        $this->assertEquals(ENROL_USER_SUSPENDED, $this->ue($courseid, $userid)->status);
+
+        $this->state['rosters'][79][0]['status'] = 'enrolled';
+        $this->run_course($courseid);
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $userid)->status);
+    }
+
+    /**
+     * Checks that the unenrol option removes the enrolment entirely.
+     */
+    public function test_unenrol_action_removes_the_enrolment(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        set_config('unenrolaction', ENROL_EXT_REMOVED_UNENROL, 'enrol_oce');
+
+        $this->state['rosters'][79][0]['status'] = 'unenrolled';
+        $this->run_full();
+
+        $this->assertFalse($this->ue($courseid, $this->linked_user(self::LEARNER)));
+    }
+
+    /**
+     * Checks that an empty roster never removes the learners already enrolled.
+     */
+    public function test_empty_roster_does_not_remove_learners(): void {
+        global $DB;
+
+        set_config('missingasunenrolled', 1, 'enrol_oce');
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        $this->state['rosters'][79] = [];
+        $report = $this->run_full();
+
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $this->linked_user(self::LEARNER))->status);
+        $this->assertCount(1, $report->errors);
+    }
+
+    /**
+     * Checks that a learner missing from a roster that still lists others is treated as unenrolled when that is on.
+     */
+    public function test_missing_learner_is_suspended_when_enabled(): void {
+        global $DB;
+
+        set_config('missingasunenrolled', 1, 'enrol_oce');
+        $this->state['learners']['other'] = $this->learner('other', 'other@example.com', 'WD-OTHER');
+        $this->state['rosters'][79][] = $this->entry('other', 'enrolled', '2026-09-01', null);
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        $this->state['rosters'][79] = [$this->state['rosters'][79][1]];
+        $this->run_full();
+
+        $this->assertEquals(ENROL_USER_SUSPENDED, $this->ue($courseid, $this->linked_user(self::LEARNER))->status);
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $this->linked_user('other'))->status);
+    }
+
+    /**
+     * Checks that an existing course with the templated short name is used instead of a new one.
+     */
+    public function test_existing_course_is_mapped_not_duplicated(): void {
+        global $DB;
+
+        $existing = $this->getDataGenerator()->create_course(['shortname' => 'D1-PREVIEW-001']);
+        $report = $this->run_full();
+
+        $this->assertSame(0, $report->counts['coursescreated']);
+        $this->assertEquals($existing->id, $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]));
+    }
+
+    /**
+     * Checks that reprocessing a course only fetches the rosters of the sections mapped to it.
+     */
+    public function test_reprocess_only_fetches_its_own_sections(): void {
+        global $DB;
+
+        $this->state['sections'][99] = $this->section(99, '002');
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        $this->state['calls'] = [];
+        $this->run_course($courseid);
+
+        $this->assertSame([self::BASE . 'sections/79/roster/', self::BASE . 'learners/' . self::LEARNER . '/'],
+            $this->state['calls']);
+    }
+
+    /**
+     * Checks that deleting a course clears its mapping and roster metadata but keeps the section.
+     */
+    public function test_course_deletion_clears_its_metadata(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        delete_course($courseid, false);
+
+        $this->assertEquals(0, $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]));
+        $this->assertFalse($DB->record_exists('enrol_oce_enrollments', ['courseid' => $courseid]));
+    }
+
+    /**
+     * Checks that deleting a user removes their learner and roster metadata, and the next sync links a new user.
+     */
+    public function test_user_deletion_removes_their_metadata(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        delete_user($DB->get_record('user', ['id' => $userid]));
+
+        $this->assertFalse($DB->record_exists('enrol_oce_learners', ['userid' => $userid]));
+        $this->assertFalse($DB->record_exists('enrol_oce_enrollments', ['userid' => $userid]));
+
+        $this->run_full();
+        $this->assertNotSame(0, $this->linked_user(self::LEARNER));
+        $this->assertNotSame($userid, $this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that the reprocess event is logged in the course with its counts.
+     */
+    public function test_reprocess_event(): void {
+        $course = $this->getDataGenerator()->create_course();
+        $sink = $this->redirectEvents();
+
+        \enrol_oce\event\course_reprocessed::create([
+            'context' => \context_course::instance($course->id),
+            'other' => ['enrolled' => 2, 'removed' => 1, 'userscreated' => 0, 'duplicates' => 0, 'errors' => 0],
+        ])->trigger();
+
+        $events = $sink->get_events();
+        $sink->close();
+        $this->assertCount(1, $events);
+        $this->assertInstanceOf(\enrol_oce\event\course_reprocessed::class, $events[0]);
+        $this->assertEquals($course->id, $events[0]->courseid);
+        $this->assertStringContainsString('Enrolled or updated: 2', $events[0]->get_description());
+    }
+}

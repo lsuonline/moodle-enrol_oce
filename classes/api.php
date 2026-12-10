@@ -26,7 +26,8 @@ require_once($GLOBALS['CFG']->libdir . '/filelib.php');
  * Provides a thin client for the OCE Moodle web service.
  *
  * The client sends the bearer token with every request, follows "next" links across pages,
- * and retries transient failures.
+ * and retries transient failures. It only follows "next" links with the same scheme, host and
+ * port as the base URL, so the token is never sent anywhere else.
  *
  * @package    enrol_oce
  * @copyright  2026 onwards LSU Online & Continuing Education
@@ -40,6 +41,9 @@ class api {
 
     /** @var int The number of attempts per request when there is a network error, HTTP 429 or HTTP 5xx. */
     private const MAX_ATTEMPTS = 3;
+
+    /** @var int The maximum number of characters of a failed response body to include in an error. */
+    private const SNIPPET_LENGTH = 300;
 
     /** @var string The base URL, which always ends with a slash. */
     private string $baseurl;
@@ -59,16 +63,27 @@ class api {
     /** @var string The learner endpoint path, which contains {learnerid}. */
     private string $learnerpath;
 
+    /** @var \Closure|null A replacement for the HTTP layer, which the unit tests use. */
+    private ?\Closure $transport;
+
+    /** @var int The number of seconds to wait before the first retry, which doubles for each later retry. */
+    private int $retrydelay;
+
     /** @var int The number of HTTP requests made. */
     public int $requests = 0;
 
     /**
      * Builds the client from the plugin configuration.
      *
+     * The transport, when given, is called with the URL and the request headers and must return an
+     * array with the keys status, body and error, where error is an empty string on success.
+     *
      * @param \stdClass|null $config The plugin configuration, or null to load it.
+     * @param \Closure|null $transport A replacement for the HTTP layer, or null to use Moodle's curl class.
+     * @param int $retrydelay The number of seconds to wait before the first retry.
      * @throws moodle_exception When the base URL or token is missing.
      */
-    public function __construct(?\stdClass $config = null) {
+    public function __construct(?\stdClass $config = null, ?\Closure $transport = null, int $retrydelay = 2) {
         $config = $config ?? get_config('enrol_oce');
 
         // Make sure the base URL and token are set.
@@ -82,6 +97,8 @@ class api {
         $this->sectionspath = $config->sectionsendpoint ?? 'sections/';
         $this->rosterpath = $config->rosterendpoint ?? 'sections/{sectionid}/roster/';
         $this->learnerpath = $config->learnerendpoint ?? 'learners/{learnerid}/';
+        $this->transport = $transport;
+        $this->retrydelay = max(0, $retrydelay);
     }
 
     /**
@@ -125,14 +142,20 @@ class api {
      */
     private function get_all(string $url): array {
         $results = [];
-        $pages = 0;
+        $visited = [];
 
         while ($url !== null && $url !== '') {
 
+            // Stop if a "next" link points back to a page that was already fetched.
+            if (isset($visited[$url])) {
+                throw new moodle_exception('apipaginationloop', 'enrol_oce', '', $url);
+            }
+
             // Stop if the API never stops paging.
-            if (++$pages > self::MAX_PAGES) {
+            if (count($visited) >= self::MAX_PAGES) {
                 throw new moodle_exception('apitoomanypages', 'enrol_oce', '', $url);
             }
+            $visited[$url] = true;
 
             $data = $this->request($url);
 
@@ -158,33 +181,48 @@ class api {
     }
 
     /**
-     * Turns a "next" value into an absolute URL on the API host.
+     * Turns a "next" value into an absolute URL on the API's origin.
      *
-     * The token is never sent to a host other than the base URL's host.
+     * The token is never sent to a scheme, host or port other than the base URL's.
      *
      * @param string|null $next The value of "next".
      * @return string|null The absolute URL, or null when there is no next page.
+     * @throws moodle_exception When an absolute "next" link points to another origin.
      */
     private function resolve_next(?string $next): ?string {
-        if ($next === null || $next === '') {
+        $next = trim((string) $next);
+        if ($next === '') {
             return null;
         }
 
-        $base = parse_url($this->baseurl);
-
-        // Build an absolute URL from a relative next link.
+        // Build an absolute URL from a relative next link, keeping the base URL's scheme, host and any port as written.
         if (!preg_match('#^https?://#i', $next)) {
+            $base = parse_url($this->baseurl);
             $root = $base['scheme'] . '://' . $base['host'] . (isset($base['port']) ? ':' . $base['port'] : '');
             return $root . '/' . ltrim($next, '/');
         }
 
-        // An absolute next link must stay on the API host.
-        $parts = parse_url($next);
-        if (strcasecmp($parts['host'] ?? '', $base['host'] ?? '') !== 0) {
+        // An absolute next link must have the same scheme, host and port as the base URL.
+        if ($this->origin($next) !== $this->origin($this->baseurl)) {
             throw new moodle_exception('apiforeignnext', 'enrol_oce', '', $next);
         }
 
         return $next;
+    }
+
+    /**
+     * Returns the scheme, host and port of a URL in a form that can be compared.
+     *
+     * @param string $url The URL.
+     * @return string The origin, such as "https://example.com:443".
+     */
+    private function origin(string $url): string {
+        $parts = parse_url($url) ?: [];
+        $scheme = strtolower($parts['scheme'] ?? '');
+        $host = strtolower($parts['host'] ?? '');
+        $port = $parts['port'] ?? ($scheme === 'https' ? 443 : 80);
+
+        return "$scheme://$host:$port";
     }
 
     /**
@@ -209,34 +247,28 @@ class api {
      * @throws moodle_exception When the request fails for any other reason.
      */
     private function request(string $url, bool $allow404 = false): mixed {
+        $headers = [
+            'Authorization: Bearer ' . $this->token,
+            'Accept: application/json',
+        ];
         $attempt = 0;
 
         while (true) {
             $attempt++;
             $this->requests++;
 
-            $curl = new \curl(['ignoresecurity' => false]);
-            $curl->setHeader([
-                'Authorization: Bearer ' . $this->token,
-                'Accept: application/json',
-            ]);
-            $body = $curl->get($url, [], [
-                'CURLOPT_TIMEOUT' => $this->timeout,
-                'CURLOPT_CONNECTTIMEOUT' => min(15, $this->timeout),
-                'CURLOPT_FOLLOWLOCATION' => false,
-            ]);
-
-            $info = $curl->get_info();
-            $code = (int) ($info['http_code'] ?? 0);
-            $errno = $curl->get_errno();
+            $response = $this->send($url, $headers);
+            $code = (int) $response['status'];
+            $error = (string) $response['error'];
+            $body = (string) $response['body'];
 
             // Return the decoded body when the request succeeded.
-            if ($errno === 0 && $code >= 200 && $code < 300) {
-                $data = json_decode((string) $body);
-                if (json_last_error() !== JSON_ERROR_NONE) {
-                    throw new moodle_exception('apibadjson', 'enrol_oce', '', $url, json_last_error_msg());
+            if ($error === '' && $code >= 200 && $code < 300) {
+                try {
+                    return json_decode($body, false, 512, JSON_THROW_ON_ERROR);
+                } catch (\JsonException $e) {
+                    throw new moodle_exception('apibadjson', 'enrol_oce', '', $url, $e->getMessage());
                 }
-                return $data;
             }
 
             // Return null when the resource was not found and the caller can handle that.
@@ -245,15 +277,69 @@ class api {
             }
 
             // Retry transient failures after a short wait.
-            $transient = $errno !== 0 || $code === 429 || $code >= 500;
+            $transient = $error !== '' || $code === 429 || $code >= 500;
             if ($transient && $attempt < self::MAX_ATTEMPTS) {
-                sleep($attempt * 2);
+                sleep($this->retrydelay * $attempt);
                 continue;
             }
 
-            $detail = $errno !== 0 ? $curl->error : "HTTP $code";
             throw new moodle_exception('apirequestfailed', 'enrol_oce', '',
-                (object) ['url' => $url, 'detail' => $detail]);
+                (object) ['url' => $url, 'detail' => $this->describe_failure($code, $error, $body)]);
         }
+    }
+
+    /**
+     * Sends one GET request through the transport or Moodle's curl class.
+     *
+     * @param string $url The URL.
+     * @param string[] $headers The request headers.
+     * @return array The response, with the keys status, body and error.
+     */
+    private function send(string $url, array $headers): array {
+
+        // Use the replacement transport when one was given, which is how the unit tests run.
+        if ($this->transport !== null) {
+            $response = ($this->transport)($url, $headers);
+            return [
+                'status' => (int) ($response['status'] ?? 0),
+                'body' => (string) ($response['body'] ?? ''),
+                'error' => (string) ($response['error'] ?? ''),
+            ];
+        }
+
+        $curl = new \curl(['ignoresecurity' => false]);
+        $curl->setHeader($headers);
+        $body = $curl->get($url, [], [
+            'CURLOPT_TIMEOUT' => $this->timeout,
+            'CURLOPT_CONNECTTIMEOUT' => min(15, $this->timeout),
+            'CURLOPT_FOLLOWLOCATION' => false,
+        ]);
+
+        $info = $curl->get_info();
+        $errno = $curl->get_errno();
+
+        return [
+            'status' => (int) ($info['http_code'] ?? 0),
+            'body' => $errno === 0 ? (string) $body : '',
+            'error' => $errno === 0 ? '' : ($curl->error ?: "cURL error $errno"),
+        ];
+    }
+
+    /**
+     * Describes a failed request with its status and the start of the response body.
+     *
+     * @param int $code The HTTP status code.
+     * @param string $error The transport error, or an empty string.
+     * @param string $body The response body.
+     * @return string The description.
+     */
+    private function describe_failure(int $code, string $error, string $body): string {
+        if ($error !== '') {
+            return $error;
+        }
+
+        $snippet = \core_text::substr(trim(preg_replace('/\s+/', ' ', $body) ?? ''), 0, self::SNIPPET_LENGTH);
+
+        return $snippet === '' ? "HTTP $code" : "HTTP $code: $snippet";
     }
 }

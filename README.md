@@ -40,9 +40,10 @@ Network errors, HTTP 429 and 5xx are retried twice.
 
 ## How a run works
 
-1. **Sections** are stored in `enrol_oce_sections` (including `grading_scheme`
-   and the raw `due_date_rule` JSON). Only sections whose status is in
-   *Section statuses to enroll* (default `active`) go further.
+1. **Sections** are stored in `enrol_oce_sections`, one typed column per value
+   (including `grading_scheme` and each due date rule field), so they can be
+   reported on directly. Only sections whose status is in *Section statuses to
+   enroll* (default `active`) go further.
 2. **Course mapping**: an existing mapping, else a course with the templated
    ID number (default `oce-{id}`), else the templated short name (default
    `{course_code}-{section_number}`), else a new course in the configured
@@ -90,14 +91,30 @@ Network errors, HTTP 429 and 5xx are retried twice.
 ## Faculty reprocess
 
 Users with `enrol/oce:reprocess` (editing teachers and managers by default) see
-**Reprocess OCE enrollment** under the course's Participants menu when the
-course has sections mapped to it. The page lists the sections; the button
+**Reprocess OCE enrollment** under the course's Participants menu, and a reprocess
+icon on the plugin's row under Enrolment methods, when the course has sections
+mapped to it. The page lists the sections; the button
 pulls fresh rosters for just that course and shows the log and a summary.
 
 ## Tables
 
 | Table | Key | Holds |
 | --- | --- | --- |
-| `enrol_oce_sections` | `sectionid` | Section fields, due date rule, `courseid`, `groupid` |
+| `enrol_oce_sections` | `sectionid` | Section fields, due date rule fields, `courseid`, `groupid` |
 | `enrol_oce_learners` | `learnerid` | Learner fields, `userid`, `matchstatus` |
 | `enrol_oce_enrollments` | `sectionid, learnerid` | Roster status and dates, `userid`, `courseid`, `moodlestatus` |
+
+No metadata is stored as JSON. Dates from the API (`start_date`, `end_date`,
+`enrollment_start_date`, `enrollment_end_date`) are kept as `YYYY-MM-DD` text,
+the enrolment window is also kept as Moodle timestamps (`timestart`,
+`timeend`), and API date-times (`due_fixed_date`, `due_rule_updated_at`,
+`api_updated_at`) are Unix timestamps.
+
+Deleting a Moodle course clears its section mappings and roster rows; deleting a
+Moodle user removes their learner and roster rows. Each faculty reprocess is
+logged as the **OCE enrollment reprocessed** event.
+
+## Tests
+
+PHPUnit tests are in `tests/` (`api_test.php` and `sync_test.php`) and run
+against a fake API, so they need no network access or token.
