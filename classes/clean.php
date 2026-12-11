@@ -39,7 +39,7 @@ class clean {
     /** @var string The characters an identifier may contain, which never include a slash, dot-only path or space. */
     private const ID_PATTERN = '/^[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?$/';
 
-    /** @var string Control characters, plus the Unicode direction overrides, isolates and zero-width marks used to disguise text. */
+    /** @var string Control characters, plus the direction overrides, isolates and zero-width marks used to disguise text. */
     private const UNSAFE_CHARS = '/[\x00-\x1F\x7F\x{0080}-\x{009F}\x{200B}-\x{200F}\x{202A}-\x{202E}\x{2060}-\x{2069}\x{FEFF}]/u';
 
     /** @var int The largest whole number accepted for an id, which fits a Moodle int(10) column. */

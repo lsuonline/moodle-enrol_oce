@@ -47,6 +47,10 @@ $string['rosterendpoint'] = 'Roster endpoint';
 $string['rosterendpoint_desc'] = 'Lists a section\'s enrollments. {sectionid} is the section\'s id.';
 $string['learnerendpoint'] = 'Learner endpoint';
 $string['learnerendpoint_desc'] = 'Returns one learner. {learnerid} is the roster entry\'s id.';
+$string['learnerlistendpoint'] = 'Learner list endpoint';
+$string['learnerlistendpoint_desc'] = 'Lists every learner, across pages. A full sync reads it once at the start. A learner is looked up on their own only when they are new and missing from this list, or during a course reprocess.';
+$string['rosterconcurrency'] = 'Parallel roster requests';
+$string['rosterconcurrency_desc'] = 'How many roster requests a sync may have open at once. 1 fetches one roster at a time. Higher is faster, but lower it if the API answers with HTTP 429 (too many requests).';
 $string['timeout'] = 'Request timeout (seconds)';
 $string['timeout_desc'] = 'Per request. Failed requests (network, HTTP 429 or 5xx) are retried twice.';
 
@@ -137,7 +141,7 @@ $string['mergethreshold_desc'] = 'When a learner\'s Moodle user is already linke
 $string['auth'] = 'Authentication for new users';
 $string['auth_desc'] = 'New users get username and email set to the learner\'s email and ID number set to the universal id.';
 $string['refreshlearners'] = 'Refresh learner details';
-$string['refreshlearners_desc'] = 'Fetch every learner from the learner endpoint once per run and push changed first name, last name, email (and username, for accounts whose username is their email) and universal id (ID number) to the Moodle user. If off, learners already linked to a Moodle user are not looked up again and their details are not updated.';
+$string['refreshlearners_desc'] = 'Update every learner from the API on each run and push changed first name, last name, email (and username, for accounts whose username is their email) and universal id (ID number) to the Moodle user. A full sync takes the details from the learner list, and a reprocess looks each learner up. If off, learners already linked to a Moodle user keep their stored details.';
 
 // These strings are for the notification settings.
 $string['notifyheading'] = 'Notifications';

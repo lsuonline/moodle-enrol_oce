@@ -201,6 +201,104 @@ final class api_test extends \basic_testcase {
     }
 
     /**
+     * Checks that many rosters come back keyed by section, with pages followed and one failure kept to its own section.
+     */
+    public function test_get_rosters_handles_pages_and_failures_per_section(): void {
+        $calls = [];
+        $client = $this->client(function(string $url) use (&$calls): array {
+            $calls[] = $url;
+            return match ($url) {
+                self::BASE . 'sections/1/roster/' => self::ok(['next' => '/api/moodle/v1/sections/1/roster/?cursor=b',
+                    'results' => [['id' => 'a']]]),
+                self::BASE . 'sections/1/roster/?cursor=b' => self::ok(['next' => null, 'results' => [['id' => 'b']]]),
+                self::BASE . 'sections/2/roster/' => self::ok([['id' => 'c']]),
+                self::BASE . 'sections/3/roster/' => ['status' => 403, 'body' => 'Forbidden', 'error' => ''],
+                default => ['status' => 404, 'body' => '', 'error' => ''],
+            };
+        });
+
+        $rosters = $client->get_rosters([1, 2, 3], 10);
+
+        $this->assertSame([1, 2, 3], array_keys($rosters));
+        $this->assertSame(['a', 'b'], array_map(fn($r) => $r->id, $rosters[1]));
+        $this->assertSame(['c'], array_map(fn($r) => $r->id, $rosters[2]));
+        $this->assertInstanceOf(\moodle_exception::class, $rosters[3]);
+        $this->assertStringContainsString('HTTP 403', $rosters[3]->getMessage());
+
+        // The first pages go out together, and the second page of section 1 follows in the next round.
+        $this->assertSame([self::BASE . 'sections/1/roster/', self::BASE . 'sections/2/roster/',
+            self::BASE . 'sections/3/roster/', self::BASE . 'sections/1/roster/?cursor=b'], $calls);
+    }
+
+    /**
+     * Checks that a transient failure of one roster is retried in a later round, while the others finish.
+     */
+    public function test_get_rosters_retries_transient_failures(): void {
+        $attempts = 0;
+        $client = $this->client(function(string $url) use (&$attempts): array {
+            if ($url === self::BASE . 'sections/2/roster/' && ++$attempts < 3) {
+                return ['status' => 429, 'body' => '', 'error' => ''];
+            }
+            return self::ok([['id' => basename(dirname($url))]]);
+        });
+
+        $rosters = $client->get_rosters([1, 2], 2);
+
+        $this->assertSame(3, $attempts);
+        $this->assertSame('2', $rosters[2][0]->id);
+        $this->assertSame(4, $client->requests);
+    }
+
+    /**
+     * Checks that the learner list endpoint is read across pages.
+     */
+    public function test_get_learners_reads_every_page(): void {
+        $client = $this->client(fn(string $url): array => match ($url) {
+            self::BASE . 'learners/' => self::ok(['next' => '/api/moodle/v1/learners/?cursor=2', 'results' => [['id' => 'l1']]]),
+            self::BASE . 'learners/?cursor=2' => self::ok(['next' => null, 'results' => [['id' => 'l2']]]),
+            default => ['status' => 404, 'body' => '', 'error' => ''],
+        });
+
+        $this->assertSame(['l1', 'l2'], array_map(fn($l) => $l->id, $client->get_learners()));
+    }
+
+    /**
+     * Checks that a body that decodes to a string is refused, and can never be mistaken for a retry.
+     */
+    public function test_body_cannot_pose_as_a_retry(): void {
+        $client = $this->client(fn(string $url): array => self::ok("\0retry"));
+
+        $this->assertSame([], $client->get_rosters([], 5));
+        $this->expectException(\moodle_exception::class);
+        $client->get_sections();
+    }
+
+    /**
+     * Checks the requests made through Moodle's HTTP client, with mocked responses and up to two open at once.
+     */
+    public function test_moodle_http_client_sends_parallel_requests(): void {
+        $mock = new \GuzzleHttp\Handler\MockHandler([
+            new \GuzzleHttp\Psr7\Response(200, [], json_encode([['id' => 'a']])),
+            new \GuzzleHttp\Psr7\Response(200, [], json_encode(['next' => null, 'results' => [['id' => 'b']]])),
+            new \GuzzleHttp\Psr7\Response(503, [], 'Busy'),
+            new \GuzzleHttp\Psr7\Response(200, [], json_encode([['id' => 'c']])),
+        ]);
+        $config = (object) ['baseurl' => self::BASE, 'token' => 'secret-token'];
+        $client = new api($config, null, 0, ['mock' => $mock]);
+
+        $rosters = $client->get_rosters([1, 2, 3], 2);
+
+        $this->assertSame('a', $rosters[1][0]->id);
+        $this->assertSame('b', $rosters[2][0]->id);
+        $this->assertSame('c', $rosters[3][0]->id);
+        $this->assertSame(4, $client->requests);
+        $request = $mock->getLastRequest();
+        $this->assertSame('Bearer secret-token', $request->getHeaderLine('Authorization'));
+        $this->assertSame('application/json', $request->getHeaderLine('Accept'));
+        $this->assertSame(self::BASE . 'sections/3/roster/', (string) $request->getUri());
+    }
+
+    /**
      * Checks that a client without a base URL or token cannot be built.
      */
     public function test_missing_configuration_is_rejected(): void {

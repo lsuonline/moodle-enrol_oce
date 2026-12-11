@@ -149,7 +149,17 @@ final class sync_test extends \advanced_testcase {
             if ($path === 'sections/') {
                 return $page($this->state['sections']);
             }
+            if ($path === 'learners/') {
+                if (!empty($this->state['nolearnerlist'])) {
+                    return ['status' => 503, 'error' => '', 'body' => '{"detail":"Unavailable."}'];
+                }
+                $listed = array_diff_key($this->state['learners'], array_flip($this->state['unlisted'] ?? []));
+                return $page($listed);
+            }
             if (preg_match('#^sections/(\d+)/roster/$#', $path, $m)) {
+                if (($this->state['failroster'] ?? 0) == $m[1]) {
+                    return ['status' => 500, 'error' => '', 'body' => '{"detail":"Server error."}'];
+                }
                 return $page($this->state['rosters'][$m[1]] ?? []);
             }
             if (preg_match('#^learners/([^/]+)/$#', $path, $m) && isset($this->state['learners'][urldecode($m[1])])) {
@@ -284,17 +294,136 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
-     * Checks that a linked learner is not looked up again when refreshing is off, and is when it is on.
+     * Returns how many times the learner list was requested.
+     *
+     * @return int The number of requests.
      */
-    public function test_refresh_setting_controls_learner_lookups(): void {
-        set_config('refreshlearners', 0, 'enrol_oce');
+    private function list_calls(): int {
+        return count(array_filter($this->state['calls'], fn($url) => $url === self::BASE . 'learners/'));
+    }
+
+    /**
+     * Checks that a full sync reads learners from the list once, and never looks a listed learner up on its own.
+     */
+    public function test_full_sync_reads_learners_from_the_list(): void {
         $this->run_full();
+        $report = $this->run_full();
+
+        $this->assertSame(2, $this->list_calls());
+        $this->assertSame(0, $this->learner_calls(self::LEARNER));
+        $this->assertSame(0, $report->counts['learnerslookedup']);
+        $this->assertNotEmpty($this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that a new learner missing from the list is looked up on their own.
+     */
+    public function test_new_learner_missing_from_list_is_fetched_inline(): void {
+        $this->state['unlisted'] = [self::LEARNER];
+
+        $report = $this->run_full();
+
+        $this->assertSame(1, $this->learner_calls(self::LEARNER));
+        $this->assertSame(1, $report->counts['learnerslookedup']);
+        $this->assertSame([], $report->errors);
+        $this->assertNotEmpty($this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that a known learner missing from the list keeps their stored details without a request of their own.
+     */
+    public function test_known_learner_missing_from_list_keeps_stored_details(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['unlisted'] = [self::LEARNER];
+        $this->state['learners'][self::LEARNER]['first_name'] = 'Renamed';
+        $report = $this->run_full();
+
+        $this->assertSame(0, $this->learner_calls(self::LEARNER));
+        $this->assertCount(1, $report->warnings);
+        $this->assertStringContainsString('not in the learner list', $report->warnings[0]);
+        $this->assertSame('Preview', $DB->get_field('user', 'firstname', ['id' => $userid]));
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+    }
+
+    /**
+     * Checks that with refreshing off, the list does not update a learner who is already linked.
+     */
+    public function test_refresh_off_keeps_stored_details_from_the_list(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        set_config('refreshlearners', 0, 'enrol_oce');
+        $this->state['learners'][self::LEARNER]['first_name'] = 'Renamed';
+        $this->run_full();
+
+        $this->assertSame('Preview', $DB->get_field('user', 'firstname', ['id' => $userid]));
+    }
+
+    /**
+     * Checks that when the list cannot be fetched, learners are looked up one at a time, following the refresh setting.
+     */
+    public function test_failed_learner_list_falls_back_to_lookups(): void {
+        $this->state['nolearnerlist'] = true;
+        set_config('refreshlearners', 0, 'enrol_oce');
+
+        $report = $this->run_full();
         $this->run_full();
         $this->assertSame(1, $this->learner_calls(self::LEARNER));
+        $this->assertCount(1, $report->warnings);
+        $this->assertStringContainsString('Could not fetch the learner list', $report->warnings[0]);
 
         set_config('refreshlearners', 1, 'enrol_oce');
         $this->run_full();
         $this->assertSame(2, $this->learner_calls(self::LEARNER));
+    }
+
+    /**
+     * Checks that a course reprocess looks its learners up on their own, without fetching the whole list.
+     */
+    public function test_reprocess_looks_learners_up_individually(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $this->state['calls'] = [];
+
+        $this->run_course($courseid);
+
+        $this->assertSame(0, $this->list_calls());
+        $this->assertSame(1, $this->learner_calls(self::LEARNER));
+    }
+
+    /**
+     * Checks that rosters are fetched before any course is processed, and that one failed roster only affects its section.
+     */
+    public function test_rosters_are_prefetched_and_failures_stay_with_their_section(): void {
+        global $DB;
+
+        set_config('rosterconcurrency', 3, 'enrol_oce');
+        $this->state['sections'][80] = $this->section(80, '002');
+        $this->state['rosters'][80] = [$this->entry(self::LEARNER, 'enrolled', null, null)];
+        $this->state['sections'][81] = $this->section(81, '003');
+        unset($this->state['rosters'][81]);
+        $this->state['failroster'] = 81;
+
+        $report = $this->run_full();
+
+        // The sections page comes first, then each roster, with the failing one retried before it gives up.
+        $calls = array_values(array_unique(array_filter($this->state['calls'], fn($url) => !str_contains($url, '/learners/'))));
+        $this->assertSame([self::BASE . 'sections/', self::BASE . 'sections/79/roster/', self::BASE . 'sections/80/roster/',
+            self::BASE . 'sections/81/roster/'], $calls);
+        $this->assertSame(3, count(array_keys($this->state['calls'], self::BASE . 'sections/81/roster/')));
+        $this->assertCount(1, $report->errors);
+        $this->assertStringContainsString('Section 81 roster', $report->errors[0]);
+        $this->assertTrue($DB->record_exists('enrol_oce_enrollments', ['sectionid' => 80]));
+        $this->assertStringContainsString('Fetched 3 rosters with 2 entries', implode("\n", $report->lines));
+        $this->assertStringContainsString('up to 3 at a time', implode("\n", $report->lines));
     }
 
     /**

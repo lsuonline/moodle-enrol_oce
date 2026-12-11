@@ -33,9 +33,12 @@ All paths are relative to the base URL and editable in settings.
 | Sections | `sections/` | Paginated (`next`) list of sections |
 | Roster | `sections/{sectionid}/roster/` | Paginated list; each entry's `id` is the learner id |
 | Learner | `learners/{learnerid}/` | One learner |
+| Learner list | `learners/` | Paginated list of every learner, read once per full sync |
 
 Every request sends `Authorization: Bearer <token>`. `next` links are followed
 whether absolute or relative, but never to a host other than the base URL's.
+Requests go through Moodle's HTTP client, so the site's proxy settings and
+blocked hosts apply, and connections are reused between requests.
 Network errors, HTTP 429 and 5xx are retried twice.
 
 ## How a run works
@@ -51,12 +54,18 @@ Network errors, HTTP 429 and 5xx are retried twice.
    [Course categories](#course-categories). Templates that give several
    sections the same short name put them in one course; turn on
    *Create a group per section* to keep them apart.
-3. **Rosters** are fetched per course. Each entry is stored in
-   `enrol_oce_enrollments`.
-4. **Learners**: new learners are always fetched. With *Refresh learner
-   details* on (default), every learner is fetched once per run; with it off,
-   a learner already linked to a live user is not looked up again. The Moodle
-   user is chosen in this order:
+3. **Learners and rosters are fetched up front.** A full sync reads the whole
+   learner list once, then fetches every roster, *Parallel roster requests*
+   (default 5) at a time. A roster that fails to fetch only affects its own
+   section. Each entry is stored in `enrol_oce_enrollments`.
+4. **Learners** take their details from the learner list. A learner is looked
+   up on their own only when they are new and missing from the list, or during
+   a course reprocess. A known learner missing from the list keeps their stored
+   details, with a warning. If the list can't be fetched, the run looks each
+   learner up instead. With *Refresh learner details* on (default), the details
+   update the learner and their Moodle user; with it off, a learner already
+   linked to a live user keeps their stored details. The Moodle user is chosen
+   in this order:
    1. `universal_id` changed since last run **and** username and email both
       match one user: that user (the id was corrected);
    2. exactly one user with `idnumber = universal_id`: that user, even if
@@ -185,6 +194,16 @@ report, and that also makes a reprocess send its email. The page shows how many
 roster entries use each status, and a status no entry uses can be deleted. You
 can also add a status before the API first sends it. `missing` is reserved for
 learners who left the roster, and an empty status is reported as an error.
+
+## Speed
+
+Nearly all of a full sync's time is waiting on the API, so the sync makes as
+few requests as it can and runs roster requests in parallel. In a test with
+150 ms per request and 1,500 sections, 1,900 learners and 6,000 enrollments, a
+full sync with nothing to change took about 40 seconds at 10 parallel roster
+requests and 28 seconds at 20. The run log shows how long the learner list and
+the rosters took. If the API starts answering with HTTP 429, lower *Parallel
+roster requests*.
 
 ## Faculty reprocess
 

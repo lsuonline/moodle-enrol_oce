@@ -70,6 +70,19 @@ if ($ADMIN->fulltree) {
         get_string('learnerendpoint', $c), get_string('learnerendpoint_desc', $c),
         'learners/{learnerid}/', PARAM_RAW_TRIMMED, 60));
 
+    // Set the learner list endpoint, which a full sync reads once instead of looking learners up one at a time.
+    $settings->add(new admin_setting_configtext("$c/learnerlistendpoint",
+        get_string('learnerlistendpoint', $c), get_string('learnerlistendpoint_desc', $c),
+        'learners/', PARAM_RAW_TRIMMED, 60));
+
+    // Choose how many roster requests a sync may have open at once, from 1 to 20 and then in larger steps.
+    $choices = [];
+    foreach (array_merge(range(1, 20), [25, 30, 40, \enrol_oce\sync::MAX_CONCURRENCY]) as $n) {
+        $choices[$n] = $n;
+    }
+    $settings->add(new admin_setting_configselect("$c/rosterconcurrency",
+        get_string('rosterconcurrency', $c), get_string('rosterconcurrency_desc', $c), 5, $choices));
+
     // Set the request timeout.
     $settings->add(new admin_setting_configtext("$c/timeout",
         get_string('timeout', $c), get_string('timeout_desc', $c), 30, PARAM_INT, 5));

@@ -55,6 +55,9 @@ class sync {
     /** @var string The name of the enrollments table. */
     private const T_ENROLLMENTS = 'enrol_oce_enrollments';
 
+    /** @var int The largest number of roster requests allowed open at once. */
+    public const MAX_CONCURRENCY = 50;
+
     /** @var int The largest number of days accepted in a due date rule, which is about 100 years. */
     private const MAX_DAYS = 36500;
 
@@ -72,6 +75,12 @@ class sync {
 
     /** @var api|null The API client, which is created on first use. */
     private ?api $api;
+
+    /** @var array<string,\stdClass>|null The learner list keyed by learner id, or null to look learners up one at a time. */
+    private ?array $learnerlist = null;
+
+    /** @var array<int,array|\Throwable> Rosters fetched ahead of processing, keyed by section id, each removed once used. */
+    private array $rosters = [];
 
     /** @var array<string,string>|null The action for each roster status, read on first use. */
     private ?array $statusactions = null;
@@ -178,9 +187,73 @@ class sync {
             }
         }
 
+        // Fetch every learner in one paginated list, so learners are not looked up one request at a time.
+        $this->prefetch_learners();
+
+        // Fetch the roster of every section that will be processed, several at a time.
+        $this->prefetch_rosters(array_merge(...array_map('array_keys', array_values($bycourse))), true);
+
         // Apply the rosters one course at a time.
         foreach ($bycourse as $courseid => $recs) {
             $this->process_course($courseid, $recs);
+        }
+    }
+
+    /**
+     * Fetches every learner from the learner list endpoint for this run.
+     *
+     * When the list cannot be fetched, the run carries on and looks learners up one at a time, as a
+     * course reprocess does.
+     */
+    private function prefetch_learners(): void {
+        $start = microtime(true);
+        try {
+            $rows = $this->api()->get_learners();
+        } catch (\Throwable $e) {
+            $this->report->warning('Could not fetch the learner list, so learners will be looked up one at a time: '
+                . $e->getMessage());
+            return;
+        }
+
+        // Key the learners by their cleaned id, skipping any without a valid one.
+        $list = [];
+        $invalid = 0;
+        foreach ($rows as $row) {
+            $id = clean::id($row->id ?? null, self::LEARNERID_LENGTH);
+            if ($id === null || $id === '') {
+                $invalid++;
+                continue;
+            }
+            $list[$id] = $row;
+        }
+        $this->learnerlist = $list;
+
+        $this->report->log('Fetched ' . count($list) . ' learners in ' . round(microtime(true) - $start, 2) . ' seconds.');
+        if ($invalid) {
+            $this->report->warning("Skipped $invalid learner(s) in the learner list without a valid id.");
+        }
+    }
+
+    /**
+     * Fetches the rosters of the given sections, with up to the configured number of requests at a time.
+     *
+     * @param int[] $sectionids The API section ids.
+     * @param bool $log True to log how many rosters were fetched and how long it took.
+     */
+    private function prefetch_rosters(array $sectionids, bool $log): void {
+        if (!$sectionids) {
+            return;
+        }
+
+        $concurrency = max(1, min(self::MAX_CONCURRENCY, (int) ($this->config->rosterconcurrency ?? 5)));
+        $start = microtime(true);
+        $fetched = $this->api()->get_rosters($sectionids, $concurrency);
+        $this->rosters = array_replace($this->rosters, $fetched);
+
+        if ($log) {
+            $entries = array_sum(array_map(fn($r) => is_array($r) ? count($r) : 0, $fetched));
+            $this->report->log('Fetched ' . count($fetched) . " rosters with $entries entries in "
+                . round(microtime(true) - $start, 2) . " seconds, up to $concurrency at a time.");
         }
     }
 
@@ -501,6 +574,9 @@ class sync {
             // Collect what each user's enrolment in this course should look like, keyed by user id.
             $wanted = [];
 
+            // Fetch the rosters a full sync did not already fetch, such as for a reprocess.
+            $this->prefetch_rosters(array_keys(array_diff_key($sections, $this->rosters)), false);
+
             foreach ($sections as $sectionid => $rec) {
                 $this->collect_section($rec, $course, $wanted);
             }
@@ -527,10 +603,14 @@ class sync {
         $sectionid = (int) $rec->sectionid;
         $groupid = (int) $rec->groupid;
 
-        try {
-            $roster = $this->api()->get_roster($sectionid);
-        } catch (\Throwable $e) {
-            $this->report->error("Section $sectionid roster: " . $e->getMessage());
+        // Take the roster fetched in advance, fetching it now if it is somehow missing.
+        if (!array_key_exists($sectionid, $this->rosters)) {
+            $this->prefetch_rosters([$sectionid], false);
+        }
+        $roster = $this->rosters[$sectionid];
+        unset($this->rosters[$sectionid]);
+        if ($roster instanceof \Throwable) {
+            $this->report->error("Section $sectionid roster: " . $roster->getMessage());
             return;
         }
 
@@ -882,9 +962,10 @@ class sync {
     /**
      * Finds the Moodle user for a learner and pushes any changed details to that user.
      *
-     * When "Refresh learner details" is on, every learner is fetched once per run. When it is off,
-     * a learner who is already linked to a live user is used without calling the API. A learner who
-     * is not in the metadata is always fetched.
+     * In a full sync, learner details come from the learner list fetched at the start, and only a new
+     * learner who is missing from that list is fetched on its own. A reprocess, or a full sync whose
+     * list could not be fetched, fetches each learner on its own. When "Refresh learner details" is off,
+     * a learner who is already linked to a live user keeps their stored details.
      *
      * @param string $learnerid The learner UUID.
      * @param int $sectionid The section that needs the learner, which is used in the report.
@@ -917,7 +998,14 @@ class sync {
 
         // Fetch new learners always and known learners only when refreshing, otherwise re-match from the stored details.
         $fresh = null;
-        if (!$rec || $refresh) {
+        $listed = $this->learnerlist !== null && isset($this->learnerlist[$learnerid]);
+        if ($listed && (!$rec || $refresh)) {
+            $fresh = $this->learnerlist[$learnerid];
+        } else if ($this->learnerlist !== null && $rec && $refresh) {
+
+            // A known learner missing from the list keeps their stored details, without a request of their own.
+            $this->report->warning("Learner $learnerid is not in the learner list; using stored details.");
+        } else if (!$rec || $refresh) {
             $fetchfailed = false;
             try {
                 $fresh = $this->api()->get_learner($learnerid);
