@@ -38,6 +38,7 @@ class report {
         'coursescreated' => 0,
         'coursesmapped' => 0,
         'coursesmoved' => 0,
+        'unmapped' => 0,
         'categoriescreated' => 0,
         'learnerslookedup' => 0,
         'userscreated' => 0,
@@ -61,6 +62,12 @@ class report {
 
     /** @var string[] The warnings an administrator should see, which did not stop the run. */
     public array $warnings = [];
+
+    /** @var array<string,string> Roster statuses seen for the first time in this run, with the action they were given. */
+    public array $newstatuses = [];
+
+    /** @var array<string,int> Roster entries left unchanged because their status is not mapped, counted by status. */
+    public array $unmappedstatuses = [];
 
     /** @var bool True when the run did not start because another run was in progress. */
     public bool $busy = false;
@@ -179,6 +186,28 @@ class report {
     }
 
     /**
+     * Records a roster status seen for the first time.
+     *
+     * @param string $status The status.
+     * @param string $action The action it was given, or an empty string when it was left unmapped.
+     * @param int $sectionid The section it came from.
+     */
+    public function new_status(string $status, string $action, int $sectionid): void {
+        $this->newstatuses[$status] = $action;
+        $this->log("  New roster status '$status' in section $sectionid, recorded as "
+            . ($action === '' ? 'unmapped' : "'$action'") . '.');
+    }
+
+    /**
+     * Counts a roster entry left unchanged in Moodle because its status is not mapped.
+     *
+     * @param string $status The status.
+     */
+    public function unmapped_status(string $status): void {
+        $this->unmappedstatuses[$status] = ($this->unmappedstatuses[$status] ?? 0) + 1;
+    }
+
+    /**
      * Counts the duplicates that were not resolved.
      *
      * @return int The number of unresolved duplicates.
@@ -276,6 +305,19 @@ class report {
             }
         }
 
+        if ($this->newstatuses || $this->unmappedstatuses) {
+            array_push($out, ...self::banner('ROSTER STATUSES TO REVIEW'));
+            foreach ($this->newstatuses as $status => $action) {
+                $out[] = "  - New status '$status' was recorded as " . ($action === '' ? 'unmapped.' : "'$action'.");
+            }
+            foreach ($this->unmappedstatuses as $status => $n) {
+                $out[] = "  - '$status' is not mapped, so " . ($n === 1 ? '1 roster entry was' : "$n roster entries were")
+                    . ' left as they are in Moodle.';
+            }
+            $out[] = "  Map statuses at {$CFG->wwwroot}/enrol/oce/statuses.php";
+            $out[] = '';
+        }
+
         if ($this->warnings) {
             array_push($out, ...self::banner('USER UPDATES AND RELINKS TO CHECK'));
             foreach ($this->warnings as $w) {
@@ -323,6 +365,12 @@ class report {
             }
         }
 
+        // Name the statuses an admin needs to look at.
+        $statuses = count($this->newstatuses + $this->unmappedstatuses);
+        if ($statuses) {
+            $parts[] = $statuses . ' roster status' . ($statuses === 1 ? '' : 'es') . ' to review';
+        }
+
         // Unresolved duplicates are already counted as errors, so only name the resolved ones.
         $resolved = count($this->duplicates) - $this->unresolved();
         if ($resolved) {
@@ -346,7 +394,7 @@ class report {
     public function send(bool $always = false): int {
         global $DB, $CFG;
 
-        $problems = $this->duplicates || $this->errors || $this->warnings;
+        $problems = $this->duplicates || $this->errors || $this->warnings || $this->newstatuses || $this->unmappedstatuses;
 
         // Stop when there is nothing worth emailing and an email was not requested anyway.
         if (!$always && !$problems) {

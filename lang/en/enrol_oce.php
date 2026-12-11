@@ -73,6 +73,28 @@ $string['prefixunmapped_desc'] = 'These prefixes appear in synced sections but h
 $string['prefixmap'] = 'Map';
 $string['prefixnounmapped'] = 'Every prefix in the synced sections is mapped.';
 
+// These strings are for the roster status mapping page.
+$string['statuses'] = 'Roster statuses';
+$string['statuses_intro'] = 'Each roster status from the API either enrolls the learner, using the roster\'s start and end dates, or unenrolls them, using the "When a learner is unenrolled" setting. A status left as "Leave unchanged" does nothing in Moodle until it is mapped. Changes take effect on the next full sync or reprocess.';
+$string['statusaction_none'] = 'Leave unchanged until mapped';
+$string['statusaction_enroll'] = 'Enroll';
+$string['statusaction_unenroll'] = 'Unenroll';
+$string['statusentries'] = '{$a} roster entries';
+$string['statusentry'] = '1 roster entry';
+$string['statusunmapped'] = 'Not mapped';
+$string['statusadd'] = 'Add a status';
+$string['statusname'] = 'Status';
+$string['statusactionlabel'] = 'Action';
+$string['statusadd_help'] = 'Map a status before the API first sends it. Statuses are stored in lower case.';
+$string['statusinvalid'] = 'Enter a status of up to 30 characters other than "missing", which this plugin uses for learners who left the roster.';
+$string['statusexists'] = 'The status {$a} is already listed.';
+$string['statussave'] = 'Save statuses';
+$string['statussaved'] = 'The roster statuses were saved.';
+$string['statusdelete'] = 'Delete {$a}';
+$string['statusdeleted'] = 'The status {$a} was deleted.';
+$string['statusdeleteconfirm'] = 'Delete the roster status {$a}? No roster entries use it. If the API sends it again, it will be added back as a new status.';
+$string['statusinuse'] = 'The status {$a} is used by roster entries, so it cannot be deleted.';
+
 // These strings are for the course settings.
 $string['courseheading'] = 'Courses';
 $string['courseheading_desc'] = 'Each section is mapped to a Moodle course with the templated idnumber or, failing that, shortname. If neither exists the course is created. Sections whose templates produce the same shortname share one course.';
@@ -101,8 +123,10 @@ $string['grouptemplate'] = 'Group name';
 $string['enrolheading'] = 'Enrollment';
 $string['roleid'] = 'Learner role';
 $string['roleid_desc'] = 'Role given to enrolled learners.';
+$string['newstatusaction'] = 'New roster statuses';
+$string['newstatusaction_desc'] = 'What a roster status the sync has not seen before means until an admin maps it on the {$a} page. Every new status is listed in the emailed report.';
 $string['unenrolaction'] = 'When a learner is unenrolled';
-$string['unenrolaction_desc'] = 'What happens in Moodle when the roster says "unenrolled". Enrollment start and end dates from the roster are always applied to active enrollments.';
+$string['unenrolaction_desc'] = 'What happens in Moodle when a roster status is mapped to Unenroll. Enrollment start and end dates from the roster are always applied to active enrollments.';
 $string['missingasunenrolled'] = 'Treat learners missing from the roster as unenrolled';
 $string['missingasunenrolled_desc'] = 'If a learner previously on a roster no longer appears, apply the unenrol action above. An entirely empty roster is never treated this way.';
 

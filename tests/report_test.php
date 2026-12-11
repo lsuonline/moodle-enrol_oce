@@ -176,6 +176,30 @@ final class report_test extends \advanced_testcase {
     }
 
     /**
+     * Checks that statuses to review make even a reprocess email, and appear in the header and their own section.
+     */
+    public function test_statuses_to_review_are_emailed(): void {
+        $this->resetAfterTest();
+        $this->preventResetByRollback();
+        $sink = $this->redirectEmails();
+
+        $report = $this->report();
+        $report->new_status('deferred', '', 79);
+        $report->unmapped_status('deferred');
+        $report->unmapped_status('deferred');
+
+        $this->assertSame(1, count($report->newstatuses));
+        $this->assertGreaterThan(0, $report->send());
+        $sink->close();
+
+        $body = $report->email_body();
+        $this->assertStringContainsString('with 1 roster status to review.', $body);
+        $this->assertStringContainsString("New status 'deferred' was recorded as unmapped.", $body);
+        $this->assertStringContainsString("'deferred' is not mapped, so 2 roster entries were left as they are in Moodle.", $body);
+        $this->assertStringContainsString('/enrol/oce/statuses.php', $body);
+    }
+
+    /**
      * Checks that the email goes to the configured contacts instead of the site administrators.
      */
     public function test_email_goes_to_configured_contacts(): void {

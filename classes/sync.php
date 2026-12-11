@@ -37,10 +37,10 @@ defined('MOODLE_INTERNAL') || die();
  */
 class sync {
 
-    /** @var string The roster status for an active enrollment. */
+    /** @var string A roster status that enrolls by default. What each status means is stored in enrol_oce_statuses. */
     public const STATUS_ENROLLED = 'enrolled';
 
-    /** @var string The roster status for a dropped enrollment. */
+    /** @var string A roster status that unenrolls by default. What each status means is stored in enrol_oce_statuses. */
     public const STATUS_UNENROLLED = 'unenrolled';
 
     /** @var string The status this plugin records for a learner who is no longer on the roster. */
@@ -72,6 +72,9 @@ class sync {
 
     /** @var api|null The API client, which is created on first use. */
     private ?api $api;
+
+    /** @var array<string,string>|null The action for each roster status, read on first use. */
+    private ?array $statusactions = null;
 
     /** @var categories|null The category resolver, created on first use. */
     private ?categories $categories = null;
@@ -550,7 +553,8 @@ class sync {
             }
             $seen[$learnerid] = true;
 
-            $status = \core_text::strtolower(clean::text($entry->status ?? '', 30));
+            $status = statuses::normalise($entry->status ?? '');
+            $action = $this->status_action($status, $sectionid);
             $start = clean::date($entry->enrollment_start_date ?? null);
             $end = clean::date($entry->enrollment_end_date ?? null);
             $timestart = $start ? self::date_to_ts($start, false) : 0;
@@ -582,19 +586,26 @@ class sync {
                 $row->moodlestatus = 'skipped';
                 $row->timeprocessed = $now;
                 $this->report->inc('skipped');
-            } else if ($status !== self::STATUS_ENROLLED && $status !== self::STATUS_UNENROLLED) {
+            } else if ($action === null) {
                 $row->moodlestatus = 'skipped';
                 $row->timeprocessed = $now;
-                $this->report->error("Section $sectionid learner $learnerid: unknown roster status '$status'.");
+                $this->report->error("Section $sectionid learner $learnerid: " . ($status === ''
+                    ? 'roster entry without a status.' : "roster status '$status' is reserved by this plugin."));
                 $this->report->inc('skipped');
+            } else if ($action === '') {
+                // An unmapped status leaves the learner's Moodle enrolment exactly as it is until an admin maps it.
+                $row->moodlestatus = 'unmapped';
+                $row->timeprocessed = $now;
+                $this->report->unmapped_status($status);
+                $this->report->inc('unmapped');
             }
 
             $row->moodlestatus = $row->moodlestatus ?? '';
             $row->timeprocessed = $row->timeprocessed ?? 0;
             $row = $this->save_enrollment($row);
 
-            if ($userid && ($status === self::STATUS_ENROLLED || $status === self::STATUS_UNENROLLED)) {
-                $this->want($wanted, $userid, $status === self::STATUS_ENROLLED, $timestart, $timeend, $groupid, (int) $row->id);
+            if ($userid && ($action === statuses::ENROLL || $action === statuses::UNENROLL)) {
+                $this->want($wanted, $userid, $action === statuses::ENROLL, $timestart, $timeend, $groupid, (int) $row->id);
             }
 
             // When the learner now belongs to a different Moodle user, the old user no longer has a claim on this section.
@@ -633,6 +644,32 @@ class sync {
                 }
             }
         }
+    }
+
+    /**
+     * Returns what a roster status means, recording a status the sync has not seen before.
+     *
+     * The mappings are read once per run. A new status is stored with the action from the
+     * newstatusaction setting, which by default leaves it unmapped, and is listed in the report.
+     *
+     * @param string $status The normalised roster status.
+     * @param int $sectionid The section the status came from, for the report.
+     * @return string|null The action, an empty string when the status is not mapped, or null when it cannot be used.
+     */
+    private function status_action(string $status, int $sectionid): ?string {
+        if (!statuses::valid($status)) {
+            return null;
+        }
+
+        $this->statusactions ??= statuses::actions();
+        if (!array_key_exists($status, $this->statusactions)) {
+            $default = (string) ($this->config->newstatusaction ?? '');
+            $action = statuses::add($status, statuses::valid_action($default) ? $default : '');
+            $this->statusactions[$status] = $action;
+            $this->report->new_status($status, $action, $sectionid);
+        }
+
+        return $this->statusactions[$status];
     }
 
     /**

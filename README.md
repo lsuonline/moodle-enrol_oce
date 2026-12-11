@@ -101,15 +101,19 @@ Network errors, HTTP 429 and 5xx are retried twice.
    email. A change is skipped (and emailed every run until resolved) if the new
    email, username or idnumber belongs to another user; the old value stays in
    metadata so it is retried.
-6. **Enrollment** per user per course:
-   - `enrolled` on any of the course's sections: active, with `timestart` =
-     earliest `enrollment_start_date` (00:00) and `timeend` = latest
-     `enrollment_end_date` (23:59:59), server timezone; no end date = no end;
-   - otherwise `unenrolled`: the configured action (suspend, suspend and
+6. **Enrollment** per user per course, using what each roster status is
+   mapped to (see [Roster statuses](#roster-statuses)):
+   - a status mapped to *Enroll* on any of the course's sections: active, with
+     `timestart` = earliest `enrollment_start_date` (00:00) and `timeend` =
+     latest `enrollment_end_date` (23:59:59), server timezone; no end date = no
+     end;
+   - otherwise *Unenroll*: the configured action (suspend, suspend and
      remove roles, unenrol, or keep);
+   - an unmapped status changes nothing in Moodle for that entry;
    - optional: learners who vanish from a roster are treated as unenrolled.
      An entirely empty roster is never treated this way.
-   Each roster row records what happened in `moodlestatus`.
+   Each roster row records what happened in `moodlestatus` (`unmapped` for an
+   unmapped status).
 7. After every scheduled full sync, the report recipients (or all site admins)
    get one email: a summary, then any duplicates, skipped updates, moved
    learners and errors, then the full run log. A faculty reprocess sends the
@@ -162,6 +166,26 @@ course is moved to its department or prefix category, but only while it's
 still in the base category. A course an admin has put anywhere else stays put.
 Deleting a category removes the prefix mappings that point at it.
 
+## Roster statuses
+
+Each roster status maps to *Enroll* or *Unenroll*. Site admins change the
+mappings under *Site administration > Plugins > Enrolments > OCE enrollment >
+Roster statuses*. Changes apply on the next full sync or reprocess.
+
+| Status | Default |
+| --- | --- |
+| `enrolled`, `completed` | Enroll |
+| `unenrolled`, `suspended`, `dropped`, `no_show`, `waitlisted` | Unenroll |
+
+A status the sync hasn't seen before is added to the list instead of failing.
+It gets the *New roster statuses* setting, which by default leaves it unmapped,
+so it changes nothing in Moodle until an admin maps it. New and unmapped
+statuses get their own *ROSTER STATUSES TO REVIEW* section in the emailed
+report, and that also makes a reprocess send its email. The page shows how many
+roster entries use each status, and a status no entry uses can be deleted. You
+can also add a status before the API first sends it. `missing` is reserved for
+learners who left the roster, and an empty status is reported as an error.
+
 ## Faculty reprocess
 
 Users with `enrol/oce:reprocess` (editing teachers and managers by default) see
@@ -178,6 +202,7 @@ pulls fresh rosters for just that course and shows the log and a summary.
 | `enrol_oce_learners` | `learnerid` | Learner fields, `userid`, `matchstatus` |
 | `enrol_oce_enrollments` | `sectionid, learnerid` | Roster status and dates, `userid`, `courseid`, `moodlestatus` |
 | `enrol_oce_prefixes` | `prefix` | Course code prefix and the `categoryid` it maps to |
+| `enrol_oce_statuses` | `status` | Roster status and its `action` (`enroll`, `unenroll`, or null when unmapped) |
 
 Dates come from the API (`start_date`, `end_date`, `enrollment_start_date`,
 `enrollment_end_date`) are kept as `YYYY-MM-DD` text, the enrolment window

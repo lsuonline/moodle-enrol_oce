@@ -177,5 +177,45 @@ function xmldb_enrol_oce_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026121007, 'enrol', 'oce');
     }
 
+    if ($oldversion < 2026121100) {
+
+        // Add the table that maps roster statuses to enrolling or unenrolling.
+        $table = new xmldb_table('enrol_oce_statuses');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('status', XMLDB_TYPE_CHAR, '30', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('action', XMLDB_TYPE_CHAR, '10', null, null, null, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('status', XMLDB_INDEX_UNIQUE, ['status']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        // Store the known statuses, then any other status already on stored roster rows, unmapped, for an admin to map.
+        $now = time();
+        $defaults = [
+            'enrolled' => 'enroll', 'completed' => 'enroll', 'unenrolled' => 'unenroll', 'suspended' => 'unenroll',
+            'dropped' => 'unenroll', 'no_show' => 'unenroll', 'waitlisted' => 'unenroll',
+        ];
+        foreach ($defaults as $status => $action) {
+            if (!$DB->record_exists('enrol_oce_statuses', ['status' => $status])) {
+                $DB->insert_record('enrol_oce_statuses', (object) [
+                    'status' => $status, 'action' => $action, 'timecreated' => $now, 'timemodified' => $now,
+                ]);
+            }
+        }
+        $sql = 'SELECT DISTINCT status FROM {enrol_oce_enrollments} WHERE status <> :missing AND status <> :empty';
+        foreach ($DB->get_fieldset_sql($sql, ['missing' => 'missing', 'empty' => '']) as $status) {
+            if (!$DB->record_exists('enrol_oce_statuses', ['status' => $status])) {
+                $DB->insert_record('enrol_oce_statuses', (object) [
+                    'status' => $status, 'action' => null, 'timecreated' => $now, 'timemodified' => $now,
+                ]);
+            }
+        }
+
+        upgrade_plugin_savepoint(true, 2026121100, 'enrol', 'oce');
+    }
+
     return true;
 }

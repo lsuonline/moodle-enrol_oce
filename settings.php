@@ -132,6 +132,15 @@ if ($ADMIN->fulltree) {
             $student ? $student->id : null, $options));
     }
 
+    // Choose what new roster statuses mean until an admin maps them, with a link to the mapping page.
+    $statuslink = html_writer::link(new moodle_url('/enrol/oce/statuses.php'), get_string('statuses', $c));
+    $settings->add(new admin_setting_configselect("$c/newstatusaction",
+        get_string('newstatusaction', $c), get_string('newstatusaction_desc', $c, $statuslink), '', [
+            '' => get_string('statusaction_none', $c),
+            \enrol_oce\statuses::ENROLL => get_string('statusaction_enroll', $c),
+            \enrol_oce\statuses::UNENROLL => get_string('statusaction_unenroll', $c),
+        ]));
+
     // Choose what happens to unenrolled learners.
     $settings->add(new admin_setting_configselect("$c/unenrolaction",
         get_string('unenrolaction', $c), get_string('unenrolaction_desc', $c),
@@ -173,11 +182,14 @@ if ($ADMIN->fulltree) {
         get_string('contacts', $c), get_string('contacts_desc', $c), '', PARAM_RAW_TRIMMED, 60));
 }
 
-// Put the settings and the prefix mapping page together in a folder of their own.
+// Put the settings and the mapping pages together in a folder of their own.
 $ADMIN->add('enrolments', new admin_category('enrol_oce_folder',
     new lang_string('pluginname', 'enrol_oce'), $this->is_enabled() === false));
 $ADMIN->add('enrol_oce_folder', $settings);
 $ADMIN->add('enrol_oce_folder', new admin_externalpage('enrol_oce_prefixes',
     new lang_string('prefixes', 'enrol_oce'), new moodle_url('/enrol/oce/prefixes.php'),
+    'moodle/site:config', $this->is_enabled() === false));
+$ADMIN->add('enrol_oce_folder', new admin_externalpage('enrol_oce_statuses',
+    new lang_string('statuses', 'enrol_oce'), new moodle_url('/enrol/oce/statuses.php'),
     'moodle/site:config', $this->is_enabled() === false));
 $settings = null;

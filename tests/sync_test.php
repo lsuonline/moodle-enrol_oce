@@ -955,6 +955,136 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
+     * Provides roster statuses and whether each leaves the learner active in Moodle by default.
+     *
+     * @return array The test cases.
+     */
+    public static function default_status_provider(): array {
+        return [
+            'enrolled' => ['enrolled', true],
+            'completed' => ['completed', true],
+            'unenrolled' => ['unenrolled', false],
+            'suspended' => ['suspended', false],
+            'dropped' => ['dropped', false],
+            'no_show' => ['no_show', false],
+            'waitlisted' => ['waitlisted', false],
+            'upper case from the API' => ['Completed', true],
+        ];
+    }
+
+    /**
+     * Checks what each default roster status does to an enrolled learner.
+     *
+     * @dataProvider default_status_provider
+     * @param string $status The roster status.
+     * @param bool $active True when the learner should stay active.
+     */
+    #[\PHPUnit\Framework\Attributes\DataProvider('default_status_provider')]
+    public function test_default_statuses(string $status, bool $active): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['rosters'][79][0]['status'] = $status;
+        $report = $this->run_full();
+
+        $this->assertSame([], $report->errors);
+        $this->assertSame([], $report->newstatuses);
+        $this->assertEquals($active ? ENROL_USER_ACTIVE : ENROL_USER_SUSPENDED, $this->ue($courseid, $userid)->status);
+    }
+
+    /**
+     * Checks that a new status is recorded as unmapped, reported, and leaves the Moodle enrolment as it is.
+     */
+    public function test_new_status_is_recorded_and_leaves_enrolment_alone(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $userid = $this->linked_user(self::LEARNER);
+
+        $this->state['rosters'][79][0]['status'] = 'Deferred';
+        $report = $this->run_full();
+
+        $this->assertSame([], $report->errors);
+        $this->assertSame(['deferred' => ''], $report->newstatuses);
+        $this->assertSame(['deferred' => 1], $report->unmappedstatuses);
+        $this->assertSame(1, $report->counts['unmapped']);
+        $this->assertTrue($DB->record_exists(statuses::TABLE, ['status' => 'deferred', 'action' => null]));
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $userid)->status);
+        $row = $DB->get_record('enrol_oce_enrollments', ['sectionid' => 79, 'learnerid' => self::LEARNER]);
+        $this->assertSame('deferred', $row->status);
+        $this->assertSame('unmapped', $row->moodlestatus);
+        $this->assertStringContainsString('ROSTER STATUSES TO REVIEW', $report->email_body());
+        $this->assertStringContainsString('1 roster status to review', $report->email_body());
+
+        // The next run no longer calls it new, but still reports it until it is mapped.
+        $again = $this->run_full();
+        $this->assertSame([], $again->newstatuses);
+        $this->assertSame(['deferred' => 1], $again->unmappedstatuses);
+
+        // Once an admin maps it to unenroll, the next run applies it.
+        $id = (int) $DB->get_field(statuses::TABLE, 'id', ['status' => 'deferred']);
+        statuses::set_action($id, statuses::UNENROLL);
+        $mapped = $this->run_full();
+        $this->assertSame([], $mapped->unmappedstatuses);
+        $this->assertEquals(ENROL_USER_SUSPENDED, $this->ue($courseid, $userid)->status);
+    }
+
+    /**
+     * Checks that a new status takes the action from the new status setting when one is chosen.
+     */
+    public function test_new_status_uses_the_new_status_setting(): void {
+        global $DB;
+
+        set_config('newstatusaction', statuses::ENROLL, 'enrol_oce');
+        $this->state['rosters'][79][0]['status'] = 'audit';
+
+        $report = $this->run_full();
+
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $this->assertSame(['audit' => statuses::ENROLL], $report->newstatuses);
+        $this->assertSame([], $report->unmappedstatuses);
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $this->linked_user(self::LEARNER))->status);
+    }
+
+    /**
+     * Checks that an admin's mapping overrides a default, such as letting waitlisted learners in.
+     */
+    public function test_admin_can_override_a_default_status(): void {
+        global $DB;
+
+        $id = (int) $DB->get_field(statuses::TABLE, 'id', ['status' => 'waitlisted']);
+        statuses::set_action($id, statuses::ENROLL);
+        $this->state['rosters'][79][0]['status'] = 'waitlisted';
+
+        $this->run_full();
+
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $this->assertEquals(ENROL_USER_ACTIVE, $this->ue($courseid, $this->linked_user(self::LEARNER))->status);
+    }
+
+    /**
+     * Checks that an empty status, and the reserved missing status, are errors that change nothing.
+     */
+    public function test_empty_and_reserved_statuses_are_errors(): void {
+        global $DB;
+
+        $this->state['rosters'][79][0]['status'] = '';
+        $this->state['learners']['aaaa0002'] = $this->learner('aaaa0002', 'second@example.com', 'WD3-SECOND');
+        $this->state['rosters'][79][] = $this->entry('aaaa0002', 'missing', null, null);
+
+        $report = $this->run_full();
+
+        $this->assertCount(2, $report->errors);
+        $this->assertStringContainsString('without a status', $report->errors[0]);
+        $this->assertStringContainsString('reserved', $report->errors[1]);
+        $this->assertFalse($DB->record_exists(statuses::TABLE, ['status' => 'missing']));
+    }
+
+    /**
      * Checks that the reprocess event is logged in the course with its counts.
      */
     public function test_reprocess_event(): void {
