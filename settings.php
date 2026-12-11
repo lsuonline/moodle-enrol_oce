@@ -172,9 +172,20 @@ if ($ADMIN->fulltree) {
     $settings->add(new admin_setting_heading("$c/userheading",
         get_string('userheading', $c), ''));
 
+    // Choose which learner field is stored in, and matched against, a Moodle user's ID number.
+    $settings->add(new admin_setting_configselect("$c/idnumberfield",
+        get_string('idnumberfield', $c), get_string('idnumberfield_desc', $c), 'universal_id', [
+            'universal_id' => get_string('idnumberfield_universal_id', $c),
+            'student_number' => get_string('idnumberfield_student_number', $c),
+        ]));
+
     // Choose whether known learners are fetched again so changed details reach Moodle.
     $settings->add(new admin_setting_configcheckbox("$c/refreshlearners",
         get_string('refreshlearners', $c), get_string('refreshlearners_desc', $c), 1));
+
+    // Choose whether a full sync ends by bringing every linked user in line with their learner record.
+    $settings->add(new admin_setting_configcheckbox("$c/alignusers",
+        get_string('alignusers', $c), get_string('alignusers_desc', $c), 1));
 
     // Set how sure the plugin must be before it treats two learner records as one person.
     $settings->add(new admin_setting_configtext("$c/mergethreshold",

@@ -68,7 +68,8 @@ Network errors, HTTP 429 and 5xx are retried twice.
    in this order:
    1. `universal_id` changed since last run **and** username and email both
       match one user: that user (the id was corrected);
-   2. exactly one user with `idnumber = universal_id`: that user, even if
+   2. exactly one user with `idnumber = universal_id` (or `student_number`, if
+      *ID number source* says so; it applies to every step here): that user, even if
       email/username point elsewhere;
    3. the user the learner is already linked to;
    4. exactly one user with `username = email` or `email = email`
@@ -123,7 +124,16 @@ Network errors, HTTP 429 and 5xx are retried twice.
      An entirely empty roster is never treated this way.
    Each roster row records what happened in `moodlestatus` (`unmapped` for an
    unmapped status).
-7. After every scheduled full sync, the report recipients (or all site admins)
+7. **Aligning users** (full sync only, *Align users after each full sync*, on
+   by default): every Moodle user linked to a learner gets the learner's
+   email as both email and username, the learner's first and last name, and
+   the field chosen by *ID number source* as ID number. Only fields that
+   differ are written, through Moodle's user API, and an empty learner value
+   never blanks a field. A change that would clash with another user (a taken
+   username, ID number, or email when the site doesn't allow shared emails) is
+   skipped and reported as an error. The user's other changes still go ahead.
+   A user linked to more than one learner is reported and left alone.
+8. After every scheduled full sync, the report recipients (or all site admins)
    get one email: a summary, then any duplicates, skipped updates, moved
    learners and errors, then the full run log. A faculty reprocess sends the
    same email only when it had any of those problems.

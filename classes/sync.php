@@ -197,6 +197,138 @@ class sync {
         foreach ($bycourse as $courseid => $recs) {
             $this->process_course($courseid, $recs);
         }
+
+        // Finish by bringing every linked Moodle user in line with their learner record.
+        $this->align_users();
+    }
+
+    /**
+     * Brings every Moodle user linked to a learner in line with the learner record.
+     *
+     * Each user gets the learner's email as both email and username, the learner's first and last name,
+     * and the learner field chosen by the ID number source setting as ID number. Only the fields that
+     * differ are written, and an empty learner value never blanks a user field. A change that would
+     * clash with another user, or that Moodle refuses, is reported as an error and the other changes
+     * for that user still go ahead. This runs at the end of every full sync unless the alignusers
+     * setting is off.
+     */
+    private function align_users(): void {
+        global $DB, $CFG;
+
+        if (!($this->config->alignusers ?? 1)) {
+            return;
+        }
+
+        $this->report->log('Aligning Moodle users with their learner records.');
+        $idfield = $this->idfield();
+        $sql = "SELECT l.id AS learnerrowid, l.learnerid, l.email AS learneremail, l.first_name, l.last_name,
+                       l.$idfield AS learneridnumber, u.id, u.username, u.email, u.firstname, u.lastname, u.idnumber
+                  FROM {" . self::T_LEARNERS . "} l
+                  JOIN {user} u ON u.id = l.userid AND u.deleted = 0
+              ORDER BY u.id, l.id";
+        $rows = $DB->get_records_sql($sql);
+
+        // A user linked to two learners would be pulled two ways, so such users are reported and left alone.
+        $learners = [];
+        foreach ($rows as $row) {
+            $learners[$row->id][] = $row->learnerid;
+        }
+
+        $base = 'deleted = 0 AND mnethostid = :mnethostid AND id <> :id';
+        $checked = 0;
+        foreach ($rows as $row) {
+            $who = "User {$row->id} ({$row->username}), learner {$row->learnerid}";
+            if (count($learners[$row->id]) > 1) {
+                if ($row->learnerid === $learners[$row->id][0]) {
+                    $this->report->error("User {$row->id} ({$row->username}) is linked to learners "
+                        . implode(', ', $learners[$row->id]) . '; not aligned.');
+                }
+                continue;
+            }
+            $checked++;
+
+            // Work out the values the user should have, skipping any the learner record leaves empty.
+            $want = [];
+            $email = trim((string) $row->learneremail);
+            if ($email !== '') {
+                if (clean::valid_email($email)) {
+                    $want['email'] = $email;
+                    $want['username'] = \core_text::strtolower($email);
+                } else {
+                    $this->report->error("$who: learner email '$email' is not valid; email and username not aligned.");
+                }
+            }
+            $names = ['firstname' => $row->first_name, 'lastname' => $row->last_name, 'idnumber' => $row->learneridnumber];
+            foreach ($names as $f => $v) {
+                if (trim((string) $v) !== '') {
+                    $want[$f] = trim((string) $v);
+                }
+            }
+
+            $changes = array_filter($want, fn($value, $field) => (string) $row->$field !== $value, ARRAY_FILTER_USE_BOTH);
+            if (!$changes) {
+                continue;
+            }
+
+            // Drop any change that would clash with another user, reporting each one.
+            $params = ['mnethostid' => $CFG->mnet_localhost_id, 'id' => $row->id];
+            if (isset($changes['username'])) {
+                if (\core_user::clean_field($changes['username'], 'username') !== $changes['username']) {
+                    $this->report->error("$who: '{$changes['username']}' is not a valid username; username not aligned.");
+                    unset($changes['username']);
+                } else if ($DB->record_exists_select('user', "$base AND username = :username",
+                        $params + ['username' => $changes['username']])) {
+                    $this->report->error("$who: username '{$changes['username']}' belongs to another user; username not aligned.");
+                    unset($changes['username']);
+                }
+            }
+            if (isset($changes['email']) && empty($CFG->allowaccountssameemail) && $DB->record_exists_select('user',
+                    "$base AND " . $DB->sql_equal('email', ':email', false), $params + ['email' => $changes['email']])) {
+                $this->report->error("$who: email '{$changes['email']}' belongs to another user; email not aligned.");
+                unset($changes['email']);
+            }
+            if (isset($changes['idnumber']) && $DB->record_exists_select('user', "$base AND idnumber = :idnumber",
+                    $params + ['idnumber' => $changes['idnumber']])) {
+                $this->report->error("$who: ID number '{$changes['idnumber']}' belongs to another user; ID number not aligned.");
+                unset($changes['idnumber']);
+            }
+            if (!$changes) {
+                continue;
+            }
+
+            $error = self::write_user((object) (['id' => $row->id] + $changes));
+            if ($error !== null) {
+                $this->report->error("$who: could not align " . implode(', ', array_keys($changes)) . ": $error");
+                continue;
+            }
+
+            $list = implode(', ', array_map(fn($f) => "$f '{$row->$f}' -> '{$changes[$f]}'", array_keys($changes)));
+            $this->report->log("  Aligned $who: $list.");
+            $this->report->inc('usersaligned');
+        }
+
+        $this->report->log("Checked $checked linked users; aligned {$this->report->counts['usersaligned']}.");
+    }
+
+    /**
+     * Writes changes to a Moodle user through Moodle's user API, so events fire and caches are cleared.
+     *
+     * @param \stdClass $update The user id and the fields to change.
+     * @return string|null The error message, or null when the user was updated.
+     */
+    private static function write_user(\stdClass $update): ?string {
+        try {
+            // Moodle 5.3 moved user_update_user() to \core\user::update_user().
+            if (method_exists(\core\user::class, 'update_user')) {
+                \core\user::update_user($update, false, true);
+            } else {
+                user_update_user($update, false, true);
+            }
+        } catch (\Throwable $e) {
+            return $e->getMessage();
+        }
+
+        return null;
     }
 
     /**
@@ -951,13 +1083,41 @@ class sync {
         }
     }
 
-    /** @var array<string,string> The Moodle user fields kept in step with learner fields, keyed by learner field. */
-    private const SYNCED_FIELDS = [
-        'first_name' => 'firstname',
-        'last_name' => 'lastname',
-        'email' => 'email',
-        'universal_id' => 'idnumber',
-    ];
+    /** @var string[] The learner fields that can be the source of a Moodle user's ID number. */
+    public const IDNUMBER_FIELDS = ['universal_id', 'student_number'];
+
+    /**
+     * Returns the learner field stored in a Moodle user's ID number, from the idnumberfield setting.
+     *
+     * @return string The learner field, which is universal_id unless the setting chooses student_number.
+     */
+    private function idfield(): string {
+        $field = (string) ($this->config->idnumberfield ?? 'universal_id');
+        return in_array($field, self::IDNUMBER_FIELDS, true) ? $field : 'universal_id';
+    }
+
+    /**
+     * Returns the name of the ID number source for the report.
+     *
+     * @return string The name, such as "universal id".
+     */
+    private function idlabel(): string {
+        return str_replace('_', ' ', $this->idfield());
+    }
+
+    /**
+     * Returns the Moodle user fields kept in step with learner fields.
+     *
+     * @return array<string,string> The user fields keyed by learner field.
+     */
+    private function synced_fields(): array {
+        return [
+            'first_name' => 'firstname',
+            'last_name' => 'lastname',
+            'email' => 'email',
+            $this->idfield() => 'idnumber',
+        ];
+    }
 
     /**
      * Finds the Moodle user for a learner and pushes any changed details to that user.
@@ -1121,6 +1281,9 @@ class sync {
     /**
      * Chooses the Moodle user for a learner, creates one, or reports a duplicate.
      *
+     * Below, the universal id means the learner field the ID number source setting chooses, which is the
+     * universal id by default and can be the student number.
+     *
      * The user is chosen with the learner's current values, in this order:
      *  1. If the universal id changed since the last run and both the username and the email match one
      *     user, that user is chosen because the id was corrected.
@@ -1154,13 +1317,15 @@ class sync {
 
         $email = trim((string) $rec->email);
         $username = \core_text::strtolower($email);
-        $universalid = trim((string) $rec->universal_id);
-        $oldid = $old ? trim((string) $old->universal_id) : '';
+        $idfield = $this->idfield();
+        $idlabel = $this->idlabel();
+        $universalid = trim((string) $rec->$idfield);
+        $oldid = $old ? trim((string) $old->$idfield) : '';
         $idchanged = $oldid !== '' && $universalid !== '' && $oldid !== $universalid;
 
         if ($email === '' && $universalid === '') {
             $this->fail_learner($rec, $old, 'invalid');
-            $this->report->error("Learner {$rec->learnerid} has no email or universal id.");
+            $this->report->error("Learner {$rec->learnerid} has no email or $idlabel.");
             return 0;
         }
 
@@ -1168,7 +1333,7 @@ class sync {
         $base = 'deleted = 0 AND mnethostid = :mnethostid';
         $params = ['mnethostid' => $CFG->mnet_localhost_id];
 
-        // Find the users who hold the universal id.
+        // Find the users whose ID number is the learner's universal id, or student number when the setting says so.
         $byid = [];
         if ($universalid !== '') {
             $byid = $DB->get_records_select('user', "$base AND idnumber = :idnumber",
@@ -1200,10 +1365,10 @@ class sync {
         $how = '';
         if ($idchanged && count($strong) === 1) {
             $target = reset($strong);
-            $how = "universal id changed ($oldid -> $universalid) and username and email match";
+            $how = "$idlabel changed ($oldid -> $universalid) and username and email match";
         } else if (count($byid) > 1) {
             $target = $this->pick_exact($rec, $old, $byid, $sectionid,
-                'universal id ' . $universalid . ' is on ' . count($byid) . ' Moodle users');
+                "$idlabel $universalid is on " . count($byid) . ' Moodle users');
             if (!$target) {
                 return 0;
             }
@@ -1251,7 +1416,7 @@ class sync {
 
         // Bring a newly linked user in line with the learner, and otherwise push only values that changed since the last run.
         $firstlink = !$linked || $relinked;
-        $before = $firstlink ? matcher::from_user($target) : $old;
+        $before = $firstlink ? matcher::from_user($target, $this->idfield()) : $old;
         $skipped = $this->update_user($target, $rec, $before, $firstlink);
 
         $status = (!$relinked && $linked && $rec->matchstatus) ? $rec->matchstatus : 'matched';
@@ -1294,7 +1459,7 @@ class sync {
         $threshold = (int) ($this->config->mergethreshold ?? 80);
         $result = matcher::compare($rec, $other);
         $score = matcher::describe($result) . ", threshold $threshold%";
-        $exact = self::is_exact_match($rec, $target);
+        $exact = self::is_exact_match($rec, $target, $this->idfield());
         $reason = "Moodle user {$target->id} ({$target->username}, matched by $how) is already linked to "
             . "learner {$other->learnerid}";
 
@@ -1378,7 +1543,7 @@ class sync {
      * @return \stdClass|null The chosen user, or null when no single user matches exactly.
      */
     private function pick_exact(\stdClass $rec, ?\stdClass $old, array $users, int $sectionid, string $reason): ?\stdClass {
-        $exact = array_filter($users, fn($user) => self::is_exact_match($rec, $user));
+        $exact = array_filter($users, fn($user) => self::is_exact_match($rec, $user, $this->idfield()));
         if (count($exact) !== 1) {
             $this->report_ambiguous($rec, $old, $users, $sectionid, $reason);
             return null;
@@ -1398,10 +1563,11 @@ class sync {
      *
      * @param \stdClass $rec The learner record.
      * @param \stdClass $user The user, with idnumber, email and username.
-     * @return bool True when the user's ID number is the universal id and its username and email are the learner's email.
+     * @param string $idfield The learner field stored in the user's ID number.
+     * @return bool True when the user's ID number is that field and its username and email are the learner's email.
      */
-    private static function is_exact_match(\stdClass $rec, \stdClass $user): bool {
-        $universalid = trim((string) $rec->universal_id);
+    private static function is_exact_match(\stdClass $rec, \stdClass $user, string $idfield): bool {
+        $universalid = trim((string) $rec->$idfield);
         $email = \core_text::strtolower(trim((string) $rec->email));
 
         return $universalid !== '' && $email !== ''
@@ -1422,7 +1588,7 @@ class sync {
      */
     private function report_ambiguous(\stdClass $rec, ?\stdClass $old, array $users, int $sectionid, string $reason): int {
         foreach ($users as $user) {
-            $user->score = matcher::describe(matcher::compare($rec, matcher::from_user($user)));
+            $user->score = matcher::describe(matcher::compare($rec, matcher::from_user($user, $this->idfield())));
         }
 
         $this->fail_learner($rec, $old, 'duplicate');
@@ -1456,7 +1622,7 @@ class sync {
         $base = 'deleted = 0 AND mnethostid = :mnethostid AND id <> :id';
         $params = ['mnethostid' => $CFG->mnet_localhost_id, 'id' => $user->id];
 
-        foreach (self::SYNCED_FIELDS as $lfield => $ufield) {
+        foreach ($this->synced_fields() as $lfield => $ufield) {
             $new = trim((string) $rec->$lfield);
             $was = trim((string) $old->$lfield);
 
@@ -1492,9 +1658,10 @@ class sync {
                 }
             }
 
-            // On a first link, keep an ID number the user already has, because another system may rely on it.
-            if ($firstlink && $ufield === 'idnumber' && trim((string) $user->idnumber) !== '') {
-                $this->report->warning("$who: has ID number '{$user->idnumber}', but the learner's universal id is '$new'; "
+            // On a first link, keep an existing ID number another system may rely on, unless the final pass will set it anyway.
+            $aligning = (bool) ($this->config->alignusers ?? 1);
+            if ($firstlink && !$aligning && $ufield === 'idnumber' && trim((string) $user->idnumber) !== '') {
+                $this->report->warning("$who: has ID number '{$user->idnumber}', but the learner's {$this->idlabel()} is '$new'; "
                     . 'not changed.');
                 continue;
             }
@@ -1513,18 +1680,10 @@ class sync {
             return $skipped;
         }
 
-        $update = (object) (['id' => $user->id] + $changes);
-
-        try {
-            // Moodle 5.3 moved user_update_user() to \core\user::update_user().
-            if (method_exists(\core\user::class, 'update_user')) {
-                \core\user::update_user($update, false, true);
-            } else {
-                user_update_user($update, false, true);
-            }
-        } catch (\Throwable $e) {
-            $this->report->error("$who: update failed: " . $e->getMessage());
-            return array_keys(self::SYNCED_FIELDS);
+        $error = self::write_user((object) (['id' => $user->id] + $changes));
+        if ($error !== null) {
+            $this->report->error("$who: update failed: $error");
+            return array_keys($this->synced_fields());
         }
 
         foreach ($changes as $field => $value) {
@@ -1577,7 +1736,7 @@ class sync {
             'email' => $email,
             'firstname' => (string) $rec->first_name,
             'lastname' => (string) $rec->last_name,
-            'idnumber' => trim((string) $rec->universal_id),
+            'idnumber' => trim((string) $rec->{$this->idfield()}),
             'lang' => $CFG->lang,
         ];
 
@@ -1628,7 +1787,7 @@ class sync {
     private function fail_learner(\stdClass $rec, ?\stdClass $old, string $status): void {
         $save = clone $rec;
         if ($old) {
-            foreach (array_keys(self::SYNCED_FIELDS) as $field) {
+            foreach (array_keys($this->synced_fields()) as $field) {
                 $save->$field = $old->$field;
             }
         }

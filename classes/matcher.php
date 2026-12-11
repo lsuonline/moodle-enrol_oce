@@ -133,14 +133,16 @@ class matcher {
     /**
      * Builds a learner-shaped record from a Moodle user, so it can be compared with a learner.
      *
-     * A Moodle user has no LSU id or student number, so those fields are left out of the comparison.
+     * The user's ID number stands for the learner field the idnumberfield setting chooses. The other
+     * identifiers are not on a Moodle user, so they are left out of the comparison.
      *
      * @param \stdClass $user The user, with idnumber, email, firstname and lastname.
+     * @param string $idfield The learner field the user's ID number holds, which is universal_id or student_number.
      * @return \stdClass The learner-shaped record.
      */
-    public static function from_user(\stdClass $user): \stdClass {
+    public static function from_user(\stdClass $user, string $idfield = 'universal_id'): \stdClass {
         return (object) [
-            'universal_id' => $user->idnumber ?? '',
+            $idfield => $user->idnumber ?? '',
             'email' => $user->email ?? '',
             'first_name' => $user->firstname ?? '',
             'last_name' => $user->lastname ?? '',

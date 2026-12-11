@@ -140,6 +140,12 @@ $string['mergethreshold'] = 'Same-person match threshold (%)';
 $string['mergethreshold_desc'] = 'When a learner\'s Moodle user is already linked to another learner record, the two records are scored out of 100: universal id 30, LSU id 25, student number 15, email 15, first name 8 and last name 7. Ids only count when they match exactly; email and names also count when nearly identical. Fields missing on either side are left out. At or above this score, and with the universal id or LSU id matching exactly, the records are treated as the same person: the existing record takes the new learner id, keeps the old id as its previous id, and stays linked to the user, so each person has one record. Below it, the learner is skipped and reported as an error. Every duplicate is emailed with its score and resolution. 0 turns automatic merging off.';
 $string['auth'] = 'Authentication for new users';
 $string['auth_desc'] = 'New users get username and email set to the learner\'s email and ID number set to the universal id.';
+$string['idnumberfield'] = 'ID number source';
+$string['idnumberfield_desc'] = 'The learner field stored in a Moodle user\'s ID number. Matching uses it too: a learner matches the user whose ID number holds this field. Changing it on a site with existing users rewrites their ID numbers on the next full sync if "Align users after each full sync" is on.';
+$string['idnumberfield_universal_id'] = 'Universal id';
+$string['idnumberfield_student_number'] = 'Student number';
+$string['alignusers'] = 'Align users after each full sync';
+$string['alignusers_desc'] = 'At the end of every full sync, set each linked Moodle user\'s email and username to the learner\'s email, their first and last name to the learner\'s, and their ID number to the field chosen above. Only fields that differ are written, empty learner values are never copied, and a change that would clash with another user is reported as an error.';
 $string['refreshlearners'] = 'Refresh learner details';
 $string['refreshlearners_desc'] = 'Update every learner from the API on each run and push changed first name, last name, email (and username, for accounts whose username is their email) and universal id (ID number) to the Moodle user. A full sync takes the details from the learner list, and a reprocess looks each learner up. If off, learners already linked to a Moodle user keep their stored details.';
 

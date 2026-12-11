@@ -44,6 +44,7 @@ class report {
         'userscreated' => 0,
         'usersmatched' => 0,
         'usersupdated' => 0,
+        'usersaligned' => 0,
         'enrolled' => 0,
         'suspended' => 0,
         'unenrolled' => 0,

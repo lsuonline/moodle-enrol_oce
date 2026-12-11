@@ -667,10 +667,13 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
-     * Checks that a first link by email fills an empty ID number but keeps one the user already has.
+     * Checks that a first link by email fills an empty ID number but keeps one the user already has, when the
+     * final pass that aligns users is off. With it on, the final pass sets every ID number to the learner's.
      */
     public function test_first_link_fills_empty_idnumber_but_keeps_existing_one(): void {
         global $DB;
+
+        set_config('alignusers', 0, 'enrol_oce');
 
         $empty = $this->getDataGenerator()->create_user(['username' => 'moodle.preview@example.com',
             'email' => 'moodle.preview@example.com', 'idnumber' => '']);
@@ -686,6 +689,10 @@ final class sync_test extends \advanced_testcase {
         $this->assertSame((int) $kept->id, $this->linked_user('other'));
         $this->assertSame('SOMETHING-ELSE', $DB->get_field('user', 'idnumber', ['id' => $kept->id]));
         $this->assertCount(1, $report->warnings);
+
+        set_config('alignusers', 1, 'enrol_oce');
+        $this->run_full();
+        $this->assertSame('WD-OTHER', $DB->get_field('user', 'idnumber', ['id' => $kept->id]));
     }
 
     /**
@@ -1211,6 +1218,146 @@ final class sync_test extends \advanced_testcase {
         $this->assertStringContainsString('without a status', $report->errors[0]);
         $this->assertStringContainsString('reserved', $report->errors[1]);
         $this->assertFalse($DB->record_exists(statuses::TABLE, ['status' => 'missing']));
+    }
+
+    /**
+     * Checks that the final pass puts back a linked user's email, username, names and ID number when they drift.
+     */
+    public function test_align_users_fixes_drifted_users(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $DB->update_record('user', (object) ['id' => $userid, 'email' => 'Changed@Example.com', 'username' => 'someone.else',
+            'firstname' => 'Typo', 'lastname' => 'Learner', 'idnumber' => 'OLD-ID']);
+
+        $report = $this->run_full();
+
+        $user = $DB->get_record('user', ['id' => $userid], '*', MUST_EXIST);
+        $this->assertSame('moodle.preview@example.com', $user->email);
+        $this->assertSame('moodle.preview@example.com', $user->username);
+        $this->assertSame('Preview', $user->firstname);
+        $this->assertSame('WD3-PREVIEW', $user->idnumber);
+        $this->assertSame(1, $report->counts['usersaligned']);
+        $this->assertSame([], $report->errors);
+        $this->assertStringContainsString("idnumber 'OLD-ID' -> 'WD3-PREVIEW'", implode("\n", $report->lines));
+
+        // A second run finds nothing to change.
+        $this->assertSame(0, $this->run_full()->counts['usersaligned']);
+    }
+
+    /**
+     * Checks that changes clashing with another user are reported as errors in the run and its email.
+     */
+    public function test_align_users_reports_clashes(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $this->getDataGenerator()->create_user(['username' => 'taken@example.com', 'email' => 'taken@example.com',
+            'idnumber' => 'TAKEN-ID']);
+        $DB->update_record('user', (object) ['id' => $userid, 'firstname' => 'Typo']);
+        $DB->set_field('enrol_oce_learners', 'email', 'taken@example.com', ['learnerid' => self::LEARNER]);
+        $DB->set_field('enrol_oce_learners', 'universal_id', 'TAKEN-ID', ['learnerid' => self::LEARNER]);
+        set_config('refreshlearners', 0, 'enrol_oce');
+
+        $report = $this->run_full();
+
+        $this->assertCount(3, $report->errors);
+        $this->assertStringContainsString("username 'taken@example.com' belongs to another user", $report->errors[0]);
+        $this->assertStringContainsString("email 'taken@example.com' belongs to another user", $report->errors[1]);
+        $this->assertStringContainsString("ID number 'TAKEN-ID' belongs to another user", $report->errors[2]);
+        $this->assertStringContainsString('belongs to another user', $report->email_body());
+
+        // The change that does not clash still goes ahead.
+        $this->assertSame('Preview', $DB->get_field('user', 'firstname', ['id' => $userid]));
+        $this->assertSame('moodle.preview@example.com', $DB->get_field('user', 'email', ['id' => $userid]));
+    }
+
+    /**
+     * Checks that empty learner values never blank a user field, and that the pass can be turned off.
+     */
+    public function test_align_users_skips_empty_values_and_can_be_off(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $DB->set_field('enrol_oce_learners', 'last_name', '', ['learnerid' => self::LEARNER]);
+        set_config('refreshlearners', 0, 'enrol_oce');
+
+        $this->run_full();
+        $this->assertSame('Learner', $DB->get_field('user', 'lastname', ['id' => $userid]));
+
+        set_config('alignusers', 0, 'enrol_oce');
+        $DB->set_field('user', 'firstname', 'Typo', ['id' => $userid]);
+        $report = $this->run_full();
+        $this->assertSame('Typo', $DB->get_field('user', 'firstname', ['id' => $userid]));
+        $this->assertStringNotContainsString('Aligning Moodle users', implode("\n", $report->lines));
+    }
+
+    /**
+     * Checks that switching the ID number source to student number rewrites ID numbers and keeps matching working.
+     */
+    public function test_student_number_as_id_number_source(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+
+        set_config('idnumberfield', 'student_number', 'enrol_oce');
+        $report = $this->run_full();
+
+        $this->assertSame('X-1', $DB->get_field('user', 'idnumber', ['id' => $userid]));
+        $this->assertSame([], $report->errors);
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+
+        // A new record for the same person matches the user through the student number in the ID number.
+        $DB->delete_records('enrol_oce_learners', ['learnerid' => self::LEARNER]);
+        $again = $this->run_full();
+        $this->assertSame($userid, $this->linked_user(self::LEARNER));
+        $this->assertSame(0, $again->counts['userscreated']);
+        $this->assertSame([], $again->errors);
+    }
+
+    /**
+     * Checks that a new user gets the student number as ID number when the setting says so.
+     */
+    public function test_new_user_gets_student_number_as_id_number(): void {
+        global $DB;
+
+        set_config('idnumberfield', 'student_number', 'enrol_oce');
+        $this->run_full();
+
+        $this->assertSame('X-1', $DB->get_field('user', 'idnumber', ['id' => $this->linked_user(self::LEARNER)]));
+    }
+
+    /**
+     * Checks that a user linked to two learner records is reported once and left alone.
+     */
+    public function test_align_users_leaves_a_user_linked_twice(): void {
+        global $DB;
+
+        $this->run_full();
+        $userid = $this->linked_user(self::LEARNER);
+        $rec = $DB->get_record('enrol_oce_learners', ['learnerid' => self::LEARNER]);
+        unset($rec->id);
+        $rec->learnerid = 'other-learner';
+        $rec->first_name = 'Someone';
+        $rec->last_name = 'Different';
+        $rec->email = 'someone.different@example.com';
+        $rec->universal_id = 'WD-DIFFERENT';
+        $rec->lsu_id = '89-2';
+        $rec->student_number = 'X-2';
+        $DB->insert_record('enrol_oce_learners', $rec);
+        $DB->set_field('user', 'firstname', 'Typo', ['id' => $userid]);
+
+        // Take the learner off the roster, so only the final pass sees the second link.
+        $this->state['rosters'][79] = [];
+
+        $report = $this->run_full();
+
+        $this->assertCount(1, array_filter($report->errors, fn($e) => str_contains($e, 'is linked to learners')));
+        $this->assertSame('Typo', $DB->get_field('user', 'firstname', ['id' => $userid]));
     }
 
     /**
