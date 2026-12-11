@@ -16,6 +16,8 @@
         <FIELD NAME="start_date" TYPE="char" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the start date from the API in YYYY-MM-DD format."/>
         <FIELD NAME="end_date" TYPE="char" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the end date from the API in YYYY-MM-DD format."/>
         <FIELD NAME="grading_scheme" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false"/>
+        <FIELD NAME="department_code" TYPE="char" LENGTH="100" NOTNULL="false" SEQUENCE="false" COMMENT="This is the department code from the API, such as ACCT."/>
+        <FIELD NAME="department_name" TYPE="char" LENGTH="255" NOTNULL="false" SEQUENCE="false" COMMENT="This is the department name from the API, such as Accounting."/>
         <FIELD NAME="due_rule_type" TYPE="char" LENGTH="50" NOTNULL="false" SEQUENCE="false" COMMENT="This is the due date rule type from the API, such as DaysAfterEnrollment or FixDate."/>
         <FIELD NAME="due_days_after_enroll" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the number of days after enrollment that work is due."/>
         <FIELD NAME="due_days_per_concurrent" TYPE="int" LENGTH="10" NOTNULL="false" SEQUENCE="false" COMMENT="This is the number of extra days allowed per concurrent enrollment."/>
@@ -85,6 +87,22 @@
         <INDEX NAME="sectionlearner" UNIQUE="true" FIELDS="sectionid, learnerid"/>
         <INDEX NAME="userid" UNIQUE="false" FIELDS="userid"/>
         <INDEX NAME="courseid" UNIQUE="false" FIELDS="courseid"/>
+      </INDEXES>
+    </TABLE>
+    <TABLE NAME="enrol_oce_prefixes" COMMENT="This table maps course code prefixes to the Moodle course categories used when a section has no department.">
+      <FIELDS>
+        <FIELD NAME="id" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="true"/>
+        <FIELD NAME="prefix" TYPE="char" LENGTH="20" NOTNULL="true" SEQUENCE="false" COMMENT="This is the upper-case letters before the first digit of a course code, such as ACCT."/>
+        <FIELD NAME="categoryid" TYPE="int" LENGTH="10" NOTNULL="true" SEQUENCE="false" COMMENT="This is the Moodle course category for the prefix."/>
+        <FIELD NAME="timecreated" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+        <FIELD NAME="timemodified" TYPE="int" LENGTH="10" NOTNULL="true" DEFAULT="0" SEQUENCE="false"/>
+      </FIELDS>
+      <KEYS>
+        <KEY NAME="primary" TYPE="primary" FIELDS="id"/>
+      </KEYS>
+      <INDEXES>
+        <INDEX NAME="prefix" UNIQUE="true" FIELDS="prefix"/>
+        <INDEX NAME="categoryid" UNIQUE="false" FIELDS="categoryid"/>
       </INDEXES>
     </TABLE>
   </TABLES>

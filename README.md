@@ -46,8 +46,9 @@ Network errors, HTTP 429 and 5xx are retried twice.
    enroll* (default `active`) go further.
 2. **Course mapping**: an existing mapping, else a course with the templated
    ID number (default `oce-{id}`), else the templated short name (default
-   `{course_code}-{section_number}`), else a new course in the configured
-   category with the section's start/end dates. Templates that give several
+   `{course_code}-{section_number}`), else a new course with the section's
+   start/end dates, in the category chosen as described under
+   [Course categories](#course-categories). Templates that give several
    sections the same short name put them in one course; turn on
    *Create a group per section* to keep them apart.
 3. **Rosters** are fetched per course. Each entry is stored in
@@ -136,6 +137,31 @@ checks every value before it is stored or used:
   The emailed report's HTML part is escaped, because Moodle's own conversion
   doesn't escape.
 
+## Course categories
+
+A new course goes in the first of these that applies:
+
+1. **The section's department.** If a category inside the *Base category* has
+   the department code as its ID number (at any depth), it's used. Otherwise, a
+   category directly under the base category with the department's name is
+   used (case doesn't matter). If neither exists and *Create department
+   categories* is on (the default), one is created under the base category,
+   with the department name and the code as its ID number. A category outside
+   the base category is never used. If one of those already has the code as
+   its ID number, the new category gets no ID number and is found by name
+   later, and the run log carries a warning.
+2. **The course code prefix mapping.** The prefix is the letters before the
+   first digit (`ACCT` in `ACCT1001`, `D` in `D1-PREVIEW`). Site admins map
+   prefixes to any category under *Site administration > Plugins > Enrolments
+   > OCE enrollment > Course code prefix categories*. The page lists prefixes
+   seen in synced sections that aren't mapped yet, each with a *Map* link.
+3. **The base category.**
+
+With *Move courses out of the base category* on (the default), an existing
+course is moved to its department or prefix category, but only while it's
+still in the base category. A course an admin has put anywhere else stays put.
+Deleting a category removes the prefix mappings that point at it.
+
 ## Faculty reprocess
 
 Users with `enrol/oce:reprocess` (editing teachers and managers by default) see
@@ -148,9 +174,10 @@ pulls fresh rosters for just that course and shows the log and a summary.
 
 | Table | Key | Holds |
 | --- | --- | --- |
-| `enrol_oce_sections` | `sectionid` | Section fields, due date rule fields, `courseid`, `groupid` |
+| `enrol_oce_sections` | `sectionid` | Section fields, `department_code`, `department_name`, due date rule fields, `courseid`, `groupid` |
 | `enrol_oce_learners` | `learnerid` | Learner fields, `userid`, `matchstatus` |
 | `enrol_oce_enrollments` | `sectionid, learnerid` | Roster status and dates, `userid`, `courseid`, `moodlestatus` |
+| `enrol_oce_prefixes` | `prefix` | Course code prefix and the `categoryid` it maps to |
 
 Dates come from the API (`start_date`, `end_date`, `enrollment_start_date`,
 `enrollment_end_date`) are kept as `YYYY-MM-DD` text, the enrolment window

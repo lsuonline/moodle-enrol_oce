@@ -37,6 +37,8 @@ class report {
         'sections' => 0,
         'coursescreated' => 0,
         'coursesmapped' => 0,
+        'coursesmoved' => 0,
+        'categoriescreated' => 0,
         'learnerslookedup' => 0,
         'userscreated' => 0,
         'usersmatched' => 0,

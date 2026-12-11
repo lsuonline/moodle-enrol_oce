@@ -47,6 +47,19 @@ class observer {
     }
 
     /**
+     * Removes the prefix mappings to a deleted course category.
+     *
+     * Sections with those prefixes fall back to the base category until the prefix is mapped again.
+     *
+     * @param \core\event\course_category_deleted $event The course category deleted event.
+     */
+    public static function course_category_deleted(\core\event\course_category_deleted $event): void {
+        global $DB;
+
+        $DB->delete_records(prefixes::TABLE, ['categoryid' => (int) $event->objectid]);
+    }
+
+    /**
      * Removes the learner and roster metadata of a deleted user.
      *
      * The next sync looks the learner up again and links them to another user or creates one.

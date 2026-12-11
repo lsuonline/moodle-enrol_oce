@@ -851,6 +851,110 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
+     * Checks that a section's department is stored and puts its new course in a department category under the base.
+     */
+    public function test_department_puts_new_course_in_department_category(): void {
+        global $DB;
+
+        $base = $this->getDataGenerator()->create_category(['name' => 'OCE']);
+        set_config('category', $base->id, 'enrol_oce');
+        $this->state['sections'][79]['course_code'] = 'ACCT1001';
+        $this->state['sections'][79]['department'] = ['code' => 'ACCT', 'name' => 'Accounting'];
+
+        $report = $this->run_full();
+
+        $rec = $DB->get_record('enrol_oce_sections', ['sectionid' => 79], '*', MUST_EXIST);
+        $this->assertSame('ACCT', $rec->department_code);
+        $this->assertSame('Accounting', $rec->department_name);
+        $category = $DB->get_record('course_categories', ['idnumber' => 'ACCT'], '*', MUST_EXIST);
+        $this->assertEquals($base->id, $category->parent);
+        $this->assertEquals($category->id, $DB->get_field('course', 'category', ['id' => $rec->courseid]));
+        $this->assertSame(1, $report->counts['categoriescreated']);
+    }
+
+    /**
+     * Checks that a null department is stored as empty and an invalid department code is dropped with a warning.
+     */
+    public function test_missing_or_invalid_department_is_stored_empty(): void {
+        global $DB;
+
+        $this->state['sections'][79]['department'] = null;
+        $this->state['sections'][80] = $this->section(80, '002');
+        $this->state['sections'][80]['department'] = ['code' => '../ACCT', 'name' => 'Accounting'];
+        $this->state['rosters'][80] = [];
+
+        $report = $this->run_full();
+
+        $this->assertNull($DB->get_field('enrol_oce_sections', 'department_code', ['sectionid' => 79]));
+        $this->assertNull($DB->get_field('enrol_oce_sections', 'department_name', ['sectionid' => 79]));
+        $this->assertNull($DB->get_field('enrol_oce_sections', 'department_code', ['sectionid' => 80]));
+        $this->assertSame('Accounting', $DB->get_field('enrol_oce_sections', 'department_name', ['sectionid' => 80]));
+        $this->assertCount(1, $report->warnings);
+    }
+
+    /**
+     * Checks that an existing course still in the base category moves to its department category, and one placed
+     * elsewhere by hand stays put.
+     */
+    public function test_existing_course_moves_only_out_of_base(): void {
+        global $DB;
+
+        $base = $this->getDataGenerator()->create_category(['name' => 'OCE']);
+        $manual = $this->getDataGenerator()->create_category(['name' => 'Placed by hand']);
+        set_config('category', $base->id, 'enrol_oce');
+
+        $this->state['sections'][80] = $this->section(80, '002');
+        $this->state['rosters'][80] = [];
+        $this->run_full();
+        $course79 = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $course80 = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 80]);
+        move_courses([$course80], $manual->id);
+
+        $this->state['sections'][79]['department'] = ['code' => 'PD', 'name' => 'Professional Development'];
+        $this->state['sections'][80]['department'] = ['code' => 'PD', 'name' => 'Professional Development'];
+        $report = $this->run_full();
+
+        $pd = (int) $DB->get_field('course_categories', 'id', ['idnumber' => 'PD']);
+        $this->assertEquals($pd, $DB->get_field('course', 'category', ['id' => $course79]));
+        $this->assertEquals($manual->id, $DB->get_field('course', 'category', ['id' => $course80]));
+        $this->assertSame(1, $report->counts['coursesmoved']);
+    }
+
+    /**
+     * Checks that courses stay in the base category when moving is turned off.
+     */
+    public function test_existing_course_stays_when_moving_is_off(): void {
+        global $DB;
+
+        $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $before = $DB->get_field('course', 'category', ['id' => $courseid]);
+
+        set_config('movecourses', 0, 'enrol_oce');
+        $mapped = $this->getDataGenerator()->create_category(['name' => 'Preview']);
+        prefixes::save('D', (int) $mapped->id);
+        $report = $this->run_full();
+
+        $this->assertEquals($before, $DB->get_field('course', 'category', ['id' => $courseid]));
+        $this->assertSame(0, $report->counts['coursesmoved']);
+    }
+
+    /**
+     * Checks that a section without a department uses its prefix mapping for a new course.
+     */
+    public function test_prefix_mapping_places_new_course(): void {
+        global $DB;
+
+        $mapped = $this->getDataGenerator()->create_category(['name' => 'Preview']);
+        prefixes::save('D', (int) $mapped->id);
+
+        $this->run_full();
+
+        $courseid = $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+        $this->assertEquals($mapped->id, $DB->get_field('course', 'category', ['id' => $courseid]));
+    }
+
+    /**
      * Checks that the reprocess event is logged in the course with its counts.
      */
     public function test_reprocess_event(): void {

@@ -80,6 +80,28 @@ final class api_test extends \basic_testcase {
     }
 
     /**
+     * Checks that a cursor link, in the form the OCE API sends, is followed with its encoding untouched.
+     */
+    public function test_cursor_next_link_keeps_its_encoding(): void {
+        $calls = [];
+        $client = $this->client(function(string $url) use (&$calls): array {
+            $calls[] = $url;
+            return match ($url) {
+                self::BASE . 'sections/' => self::ok([
+                    'next' => '/api/moodle/v1/sections/?cursor=cD05OTI%3D', 'previous' => null, 'results' => [['id' => 79]],
+                ]),
+                self::BASE . 'sections/?cursor=cD05OTI%3D' => self::ok([
+                    'next' => null, 'previous' => '/api/moodle/v1/sections/', 'results' => [['id' => 993]],
+                ]),
+                default => ['status' => 404, 'body' => '', 'error' => ''],
+            };
+        });
+
+        $this->assertSame([79, 993], array_map(fn($s) => $s->id, $client->get_sections()));
+        $this->assertSame([self::BASE . 'sections/', self::BASE . 'sections/?cursor=cD05OTI%3D'], $calls);
+    }
+
+    /**
      * Provides "next" links that point to a different origin than the base URL.
      *
      * @return array The test cases.

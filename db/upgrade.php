@@ -146,5 +146,36 @@ function xmldb_enrol_oce_upgrade($oldversion) {
         upgrade_plugin_savepoint(true, 2026121005, 'enrol', 'oce');
     }
 
+    if ($oldversion < 2026121007) {
+
+        // Add the department columns, which the next sync fills from the API.
+        $table = new xmldb_table('enrol_oce_sections');
+        $fields = [
+            new xmldb_field('department_code', XMLDB_TYPE_CHAR, '100', null, null, null, null, 'grading_scheme'),
+            new xmldb_field('department_name', XMLDB_TYPE_CHAR, '255', null, null, null, null, 'department_code'),
+        ];
+        foreach ($fields as $field) {
+            if (!$dbman->field_exists($table, $field)) {
+                $dbman->add_field($table, $field);
+            }
+        }
+
+        // Add the table that maps course code prefixes to course categories.
+        $table = new xmldb_table('enrol_oce_prefixes');
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('prefix', XMLDB_TYPE_CHAR, '20', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('categoryid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_index('prefix', XMLDB_INDEX_UNIQUE, ['prefix']);
+        $table->add_index('categoryid', XMLDB_INDEX_NOTUNIQUE, ['categoryid']);
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        upgrade_plugin_savepoint(true, 2026121007, 'enrol', 'oce');
+    }
+
     return true;
 }

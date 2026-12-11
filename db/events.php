@@ -33,6 +33,12 @@ $observers = [
         'callback' => '\enrol_oce\observer::course_deleted',
     ],
 
+    // Remove the prefix mappings to a deleted course category.
+    [
+        'eventname' => '\core\event\course_category_deleted',
+        'callback' => '\enrol_oce\observer::course_category_deleted',
+    ],
+
     // Remove a deleted user's learner and roster metadata.
     [
         'eventname' => '\core\event\user_deleted',

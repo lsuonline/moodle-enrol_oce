@@ -73,6 +73,9 @@ class sync {
     /** @var api|null The API client, which is created on first use. */
     private ?api $api;
 
+    /** @var categories|null The category resolver, created on first use. */
+    private ?categories $categories = null;
+
     /** @var report The report for this run. */
     private report $report;
 
@@ -122,6 +125,15 @@ class sync {
      */
     private function api(): api {
         return $this->api ??= new api($this->config);
+    }
+
+    /**
+     * Returns the category resolver for this run, creating it on first use.
+     *
+     * @return categories The category resolver.
+     */
+    private function categories(): categories {
+        return $this->categories ??= new categories($this->config, $this->report);
     }
 
     /**
@@ -230,6 +242,14 @@ class sync {
         // Read the due date rule, which every field below treats as empty when it is missing or not an object.
         $rule = (isset($s->due_date_rule) && is_object($s->due_date_rule)) ? $s->due_date_rule : new \stdClass();
 
+        // Read the department, which may be missing or null. A code that is not a valid identifier is dropped with a warning.
+        $dept = (isset($s->department) && is_object($s->department)) ? $s->department : new \stdClass();
+        $deptcode = clean::id($dept->code ?? null, 100);
+        if ($deptcode === null) {
+            $this->report->warning("Section $sectionid: ignored the invalid department code '"
+                . clean::text($dept->code ?? '', 80) . "'.");
+        }
+
         $data = (object) [
             'sectionid' => $sectionid,
             'course_code' => clean::text($s->course_code ?? '', 100),
@@ -240,6 +260,8 @@ class sync {
             'start_date' => clean::date($s->start_date ?? null),
             'end_date' => clean::date($s->end_date ?? null),
             'grading_scheme' => clean::text($s->grading_scheme ?? '', 50),
+            'department_code' => $deptcode ?: null,
+            'department_name' => clean::text_or_null($dept->name ?? null, 255),
             'due_rule_type' => clean::text_or_null($rule->rule_type ?? null, 50),
             'due_days_after_enroll' => clean::int_in_range($rule->days_after_enroll ?? null, 0, self::MAX_DAYS),
             'due_days_per_concurrent' => clean::int_in_range($rule->days_per_concurrent_enroll ?? null, 0, self::MAX_DAYS),
@@ -299,7 +321,8 @@ class sync {
      *
      * The existing mapping is used first, then a course with the templated ID number, and then a
      * course with the templated short name. Several sections can map to one course when the
-     * templates give them the same short name.
+     * templates give them the same short name. A new course goes in the category chosen by
+     * categories::resolve(), and an existing course that is still in the base category is moved there.
      *
      * @param \stdClass $rec The section record, which is updated in place.
      * @return int The course id, or 0 when there is no course.
@@ -309,6 +332,7 @@ class sync {
 
         // Use the existing mapping if it still points at a course that exists.
         if ($rec->courseid && $DB->record_exists('course', ['id' => $rec->courseid])) {
+            $this->move_from_base((int) $rec->courseid, $rec);
             return (int) $rec->courseid;
         }
 
@@ -328,19 +352,16 @@ class sync {
         if ($course) {
             $this->report->log("Section {$rec->sectionid} mapped to existing course {$course->id} ({$course->shortname}).");
             $this->report->inc('coursesmapped');
+            $this->move_from_base((int) $course->id, $rec);
         } else if (!empty($this->config->createcourses)) {
             if ($shortname === '') {
                 throw new \moodle_exception('emptyshortname', 'enrol_oce', '', $rec->sectionid);
             }
 
-            // Fall back to the default category if the configured one no longer exists.
-            $category = (int) ($this->config->category ?? 0);
-            if (!$category || !$DB->record_exists('course_categories', ['id' => $category])) {
-                $category = \core_course_category::get_default()->id;
-            }
+            $category = $this->categories()->resolve($rec);
 
             $new = (object) [
-                'category' => $category,
+                'category' => $category->id,
                 'fullname' => $fullname !== '' ? $fullname : $shortname,
                 'shortname' => $shortname,
                 'idnumber' => $idnumber,
@@ -356,7 +377,8 @@ class sync {
             }
 
             $course = create_course($new);
-            $this->report->log("Section {$rec->sectionid}: created course {$course->id} ({$course->shortname}).");
+            $this->report->log("Section {$rec->sectionid}: created course {$course->id} ({$course->shortname}) in "
+                . categories::describe($category->id) . " from its {$category->source}.");
             $this->report->inc('coursescreated');
         } else {
             $this->report->log("Section {$rec->sectionid}: no course '$shortname' and course creation is off.");
@@ -368,6 +390,40 @@ class sync {
         $DB->set_field(self::T_SECTIONS, 'courseid', $rec->courseid, ['id' => $rec->id]);
 
         return $rec->courseid;
+    }
+
+    /**
+     * Moves an existing course out of the base category when the section belongs somewhere else.
+     *
+     * Only a course that is still in the base category moves, so a course an admin has placed by hand
+     * stays where it is. Moving can be turned off with the movecourses setting.
+     *
+     * @param int $courseid The course id.
+     * @param \stdClass $rec The section record.
+     */
+    private function move_from_base(int $courseid, \stdClass $rec): void {
+        global $DB;
+
+        // The setting is on unless an admin has turned it off.
+        if (!($this->config->movecourses ?? 1)) {
+            return;
+        }
+
+        $course = $DB->get_record('course', ['id' => $courseid], 'id, category, shortname');
+        $base = $this->categories()->base();
+        if (!$course || (int) $course->category !== $base) {
+            return;
+        }
+
+        $target = $this->categories()->resolve($rec);
+        if ($target->id === $base) {
+            return;
+        }
+
+        move_courses([$courseid], $target->id);
+        $this->report->log("Section {$rec->sectionid}: moved course {$course->id} ({$course->shortname}) from "
+            . categories::describe($base) . ' to ' . categories::describe($target->id) . " from its {$target->source}.");
+        $this->report->inc('coursesmoved');
     }
 
     /**

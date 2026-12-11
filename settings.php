@@ -82,9 +82,14 @@ if ($ADMIN->fulltree) {
     $settings->add(new admin_setting_configcheckbox("$c/createcourses",
         get_string('createcourses', $c), get_string('createcourses_desc', $c), 1));
 
-    // Choose the category for new courses.
+    // Choose the base category, and how departments and prefixes choose a category inside or beside it.
+    $prefixlink = html_writer::link(new moodle_url('/enrol/oce/prefixes.php'), get_string('prefixes', $c));
     $settings->add(new admin_settings_coursecat_select("$c/category",
-        get_string('category', $c), get_string('category_desc', $c), 1));
+        get_string('category', $c), get_string('category_desc', $c, $prefixlink), 1));
+    $settings->add(new admin_setting_configcheckbox("$c/createcategories",
+        get_string('createcategories', $c), get_string('createcategories_desc', $c), 1));
+    $settings->add(new admin_setting_configcheckbox("$c/movecourses",
+        get_string('movecourses', $c), get_string('movecourses_desc', $c), 1));
 
     // Set the course naming templates.
     $settings->add(new admin_setting_configtext("$c/shortnametemplate",
@@ -167,3 +172,12 @@ if ($ADMIN->fulltree) {
     $settings->add(new admin_setting_configtext("$c/contacts",
         get_string('contacts', $c), get_string('contacts_desc', $c), '', PARAM_RAW_TRIMMED, 60));
 }
+
+// Put the settings and the prefix mapping page together in a folder of their own.
+$ADMIN->add('enrolments', new admin_category('enrol_oce_folder',
+    new lang_string('pluginname', 'enrol_oce'), $this->is_enabled() === false));
+$ADMIN->add('enrol_oce_folder', $settings);
+$ADMIN->add('enrol_oce_folder', new admin_externalpage('enrol_oce_prefixes',
+    new lang_string('prefixes', 'enrol_oce'), new moodle_url('/enrol/oce/prefixes.php'),
+    'moodle/site:config', $this->is_enabled() === false));
+$settings = null;

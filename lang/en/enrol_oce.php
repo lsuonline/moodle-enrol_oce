@@ -50,13 +50,40 @@ $string['learnerendpoint_desc'] = 'Returns one learner. {learnerid} is the roste
 $string['timeout'] = 'Request timeout (seconds)';
 $string['timeout_desc'] = 'Per request. Failed requests (network, HTTP 429 or 5xx) are retried twice.';
 
+// These strings are for the prefix mapping page.
+$string['prefixes'] = 'Course code prefix categories';
+$string['prefixes_intro'] = 'A prefix is the letters before the first digit of a course code, such as ACCT in ACCT1001. A section without a department, or whose department has no category, puts its new course in the category mapped to its prefix. Unmapped prefixes use the base category, {$a}.';
+$string['prefix'] = 'Prefix';
+$string['prefix_help'] = 'One to twenty letters, such as ACCT. Letters are stored in upper case.';
+$string['prefixcategory'] = 'Category';
+$string['prefixsections'] = 'Synced sections';
+$string['prefixsectionsdept'] = '{$a->sections} ({$a->withdepartment} with a department)';
+$string['prefixmissingcategory'] = 'Category {$a} no longer exists. Sections fall back to the base category.';
+$string['prefixnone'] = 'No prefixes are mapped yet.';
+$string['prefixadd'] = 'Add a mapping';
+$string['prefixedit'] = 'Edit the mapping for {$a}';
+$string['prefixsave'] = 'Save mapping';
+$string['prefixsaved'] = 'The mapping for {$a} was saved.';
+$string['prefixdeleted'] = 'The mapping for {$a} was deleted.';
+$string['prefixdeleteconfirm'] = 'Delete the mapping for {$a}? New courses with this prefix and no department will go in the base category.';
+$string['prefixinvalid'] = 'Use one to twenty letters, such as ACCT.';
+$string['prefixexists'] = 'The prefix {$a} is already mapped.';
+$string['prefixunmapped'] = 'Unmapped prefixes from synced sections';
+$string['prefixunmapped_desc'] = 'These prefixes appear in synced sections but have no mapping. A mapping is only used for sections without a department, so a prefix whose sections all have one can wait.';
+$string['prefixmap'] = 'Map';
+$string['prefixnounmapped'] = 'Every prefix in the synced sections is mapped.';
+
 // These strings are for the course settings.
 $string['courseheading'] = 'Courses';
 $string['courseheading_desc'] = 'Each section is mapped to a Moodle course with the templated idnumber or, failing that, shortname. If neither exists the course is created. Sections whose templates produce the same shortname share one course.';
 $string['createcourses'] = 'Create missing courses';
 $string['createcourses_desc'] = 'If off, sections without a matching course are skipped.';
-$string['category'] = 'Category for new courses';
-$string['category_desc'] = '';
+$string['category'] = 'Base category';
+$string['category_desc'] = 'New courses go in a category chosen in this order: the section\'s department (a category inside this one whose ID number is the department code, or one directly under this one with the department\'s name), then the category mapped to the course code prefix on the {$a} page, then this category.';
+$string['createcategories'] = 'Create department categories';
+$string['createcategories_desc'] = 'If a section\'s department has no category yet, create one under the base category with the department\'s name and the code as its ID number. If off, such sections fall back to their prefix mapping.';
+$string['movecourses'] = 'Move courses out of the base category';
+$string['movecourses_desc'] = 'Move an existing course to its department or prefix category, but only while it is still in the base category. Courses placed anywhere else by hand are never moved.';
 $string['shortnametemplate'] = 'Course short name';
 $string['fullnametemplate'] = 'Course full name';
 $string['idnumbertemplate'] = 'Course ID number';
