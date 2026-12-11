@@ -110,8 +110,8 @@ final class report_test extends \advanced_testcase {
         $this->assertMatchesRegularExpression('/^Full sync finished in [\d.]+ seconds with no errors\.$/', $lines[2]);
         $this->assertSame(['', str_repeat('-', 60), 'RUN LOG', str_repeat('-', 60), ''], array_slice($lines, 3, 5));
         $this->assertSame('Starting OCE enrollment.', $lines[8]);
-        $this->assertContains('  coursescreated:    0', $lines);
-        $this->assertContains('  errors:            0', $lines);
+        $this->assertContains('  Sections:    4 fetched, 0 processed.', $lines);
+        $this->assertContains('  Problems:    0 duplicates, 0 warnings, 0 errors.', $lines);
     }
 
     /**
@@ -143,7 +143,7 @@ final class report_test extends \advanced_testcase {
         $this->assertStringContainsString('seconds with 1 error.', $body);
         $this->assertStringContainsString('  Resolution: Not resolved, and the learner was skipped.', $body);
         $this->assertStringContainsString('  Match score: 60% (...), threshold 80%', $body);
-        $this->assertContains('  errors:            1', explode("\n", $body));
+        $this->assertContains('  Problems:    1 duplicate, 0 warnings, 1 error.', explode("\n", $body));
 
         $resolved = $this->report();
         $resolved->duplicate($learner, [$user], 79, 'Moodle user 6 is already linked to learner L0', true,

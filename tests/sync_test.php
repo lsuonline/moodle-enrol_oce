@@ -1361,6 +1361,38 @@ final class sync_test extends \advanced_testcase {
     }
 
     /**
+     * Checks that a reprocess with nothing to change still says what it checked, and leaves out full sync lines.
+     */
+    public function test_reprocess_summary_says_what_was_checked(): void {
+        global $DB;
+
+        $this->state['learners']['aaaa0002'] = $this->learner('aaaa0002', 'second@example.com', 'WD3-SECOND');
+        $this->state['rosters'][79][] = $this->entry('aaaa0002', 'dropped', null, null);
+        $first = $this->run_full();
+        $courseid = (int) $DB->get_field('enrol_oce_sections', 'courseid', ['sectionid' => 79]);
+
+        $report = $this->run_course($courseid);
+        $lines = explode("\n", $report->summary());
+
+        $this->assertSame('  Sections:    1 processed.', $lines[1]);
+        $this->assertSame('  Roster:      2 entries: 1 to enroll, 1 to unenroll, 0 with an unmapped status, 0 skipped.', $lines[2]);
+        $this->assertSame('  Learners:    2 on rosters, 2 linked to Moodle users; 0 from the learner list, 2 looked up on their own.',
+            $lines[3]);
+        $this->assertSame('  Users:       0 created, 0 newly matched, 0 updated.', $lines[4]);
+        $this->assertSame('  Enrolments:  1 active, 1 not active. Changed: 0 enrolled or dates updated, 0 suspended, 0 unenrolled.',
+            $lines[5]);
+        $this->assertSame('  Problems:    0 duplicates, 0 warnings, 0 errors.', $lines[6]);
+        $this->assertCount(7, $lines);
+
+        // The full sync that set things up shows the full sync lines too.
+        $full = $first->summary();
+        $this->assertStringContainsString('  Sections:    1 fetched, 1 processed.', $full);
+        $this->assertStringContainsString('  Courses:     1 created, 0 mapped to existing courses, 0 moved; 0 categories created.', $full);
+        $this->assertStringContainsString('2 from the learner list, 0 looked up on their own.', $full);
+        $this->assertStringContainsString('2 created, 0 newly matched, 0 updated, 0 aligned.', $full);
+    }
+
+    /**
      * Checks that the reprocess event is logged in the course with its counts.
      */
     public function test_reprocess_event(): void {

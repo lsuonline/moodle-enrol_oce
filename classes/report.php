@@ -35,21 +35,30 @@ class report {
     /** @var array<string,int> The counters, keyed by name. */
     public array $counts = [
         'sections' => 0,
+        'sectionsprocessed' => 0,
         'coursescreated' => 0,
         'coursesmapped' => 0,
         'coursesmoved' => 0,
-        'unmapped' => 0,
         'categoriescreated' => 0,
+        'entries' => 0,
+        'entriesenroll' => 0,
+        'entriesunenroll' => 0,
+        'unmapped' => 0,
+        'skipped' => 0,
+        'learners' => 0,
+        'learnerslinked' => 0,
+        'learnerslisted' => 0,
         'learnerslookedup' => 0,
         'userscreated' => 0,
         'usersmatched' => 0,
         'usersupdated' => 0,
         'usersaligned' => 0,
+        'activeusers' => 0,
+        'inactiveusers' => 0,
         'enrolled' => 0,
         'suspended' => 0,
         'unenrolled' => 0,
         'kept' => 0,
-        'skipped' => 0,
     ];
 
     /** @var array The duplicate user matches, keyed by learner id. */
@@ -247,17 +256,35 @@ class report {
     /**
      * Builds a plain-text summary of the run.
      *
+     * Each line says how much was checked and then what changed, so a run that finds everything already
+     * correct still shows what it looked at. The lines about fetched sections, courses and aligned users
+     * only appear for a full sync, because a reprocess does none of those.
+     *
      * @return string The summary.
      */
     public function summary(): string {
-        $lines = [];
-        $lines[] = "{$this->label} finished in {$this->elapsed()} seconds.";
-        foreach ($this->counts as $key => $value) {
-            $lines[] = sprintf('  %-18s %d', $key . ':', $value);
+        $c = $this->counts;
+        $row = fn(string $label, string $text): string => sprintf('  %-12s %s', $label . ':', $text);
+        $n = fn(int $count, string $one, string $many): string => $count . ' ' . ($count === 1 ? $one : $many);
+        $full = $c['sections'] > 0;
+
+        $lines = ["{$this->label} finished in {$this->elapsed()} seconds."];
+        $lines[] = $row('Sections', ($full ? "{$c['sections']} fetched, " : '') . "{$c['sectionsprocessed']} processed.");
+        if ($full) {
+            $lines[] = $row('Courses', "{$c['coursescreated']} created, {$c['coursesmapped']} mapped to existing courses, "
+                . "{$c['coursesmoved']} moved; " . $n($c['categoriescreated'], 'category', 'categories') . ' created.');
         }
-        $lines[] = sprintf('  %-18s %d', 'duplicates:', count($this->duplicates));
-        $lines[] = sprintf('  %-18s %d', 'warnings:', count($this->warnings));
-        $lines[] = sprintf('  %-18s %d', 'errors:', $this->error_count());
+        $lines[] = $row('Roster', $n($c['entries'], 'entry', 'entries') . ": {$c['entriesenroll']} to enroll, {$c['entriesunenroll']} to unenroll, "
+            . "{$c['unmapped']} with an unmapped status, {$c['skipped']} skipped.");
+        $lines[] = $row('Learners', "{$c['learners']} on rosters, {$c['learnerslinked']} linked to Moodle users; "
+            . "{$c['learnerslisted']} from the learner list, {$c['learnerslookedup']} looked up on their own.");
+        $lines[] = $row('Users', "{$c['userscreated']} created, {$c['usersmatched']} newly matched, {$c['usersupdated']} updated"
+            . ($full ? ", {$c['usersaligned']} aligned." : '.'));
+        $lines[] = $row('Enrolments', "{$c['activeusers']} active, {$c['inactiveusers']} not active. Changed: "
+            . "{$c['enrolled']} enrolled or dates updated, {$c['suspended']} suspended, {$c['unenrolled']} unenrolled"
+            . ($c['kept'] ? "; {$c['kept']} left enrolled by the keep setting." : '.'));
+        $lines[] = $row('Problems', $n(count($this->duplicates), 'duplicate', 'duplicates') . ', '
+            . $n(count($this->warnings), 'warning', 'warnings') . ', ' . $n($this->error_count(), 'error', 'errors') . '.');
 
         return implode("\n", $lines);
     }

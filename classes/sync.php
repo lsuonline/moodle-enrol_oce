@@ -79,6 +79,9 @@ class sync {
     /** @var array<string,\stdClass>|null The learner list keyed by learner id, or null to look learners up one at a time. */
     private ?array $learnerlist = null;
 
+    /** @var array<string,bool> The learner ids already counted in this run's summary. */
+    private array $counted = [];
+
     /** @var array<int,array|\Throwable> Rosters fetched ahead of processing, keyed by section id, each removed once used. */
     private array $rosters = [];
 
@@ -748,6 +751,7 @@ class sync {
 
         $entries = count($roster) === 1 ? '1 roster entry' : count($roster) . ' roster entries';
         $this->report->log("  Section $sectionid: $entries.");
+        $this->report->inc('sectionsprocessed');
 
         $seen = [];
         $now = time();
@@ -774,6 +778,19 @@ class sync {
 
             // Resolve the Moodle user for this learner, which can move roster rows to a learner's new id.
             $userid = $this->resolve_user($learnerid, $sectionid);
+
+            // Count the entry by what its status asks for, unless it is skipped, and each learner once per run.
+            $this->report->inc('entries');
+            if ($userid && ($action === statuses::ENROLL || $action === statuses::UNENROLL)) {
+                $this->report->inc($action === statuses::ENROLL ? 'entriesenroll' : 'entriesunenroll');
+            }
+            if (!isset($this->counted[$learnerid])) {
+                $this->counted[$learnerid] = true;
+                $this->report->inc('learners');
+                if ($userid) {
+                    $this->report->inc('learnerslinked');
+                }
+            }
 
             // Read the roster row after resolving, and remember which user it pointed at on the last run.
             $stored = $DB->get_record(self::T_ENROLLMENTS, ['sectionid' => $sectionid, 'learnerid' => $learnerid]) ?: null;
@@ -970,6 +987,7 @@ class sync {
             try {
                 $ue = $DB->get_record('user_enrolments', ['enrolid' => $instance->id, 'userid' => $userid]);
 
+                $this->report->inc($w['active'] ? 'activeusers' : 'inactiveusers');
                 if ($w['active']) {
                     $start = (int) ($w['start'] ?? 0);
                     $end = (int) ($w['end'] ?? 0);
@@ -1161,6 +1179,7 @@ class sync {
         $listed = $this->learnerlist !== null && isset($this->learnerlist[$learnerid]);
         if ($listed && (!$rec || $refresh)) {
             $fresh = $this->learnerlist[$learnerid];
+            $this->report->inc('learnerslisted');
         } else if ($this->learnerlist !== null && $rec && $refresh) {
 
             // A known learner missing from the list keeps their stored details, without a request of their own.
